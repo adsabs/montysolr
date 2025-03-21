@@ -503,6 +503,30 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='1740']");
     }
+    public void testFirstAuthorRemapping() throws Exception {
+        // Simple case
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:\"^foo\""),
+                "FunctionScoreQuery(first_author:foo, scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+
+        // Complex case
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:(^accomazzi kurtz)"),
+                "FunctionScoreQuery(first_author:foo, scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:((^accomazzi AND kurtz) OR (^accomazzi AND lockhart))"),
+                "FunctionScoreQuery(first_author:foo, scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+        // first_
+    }
+
+    public void testSpecialCases() throws Exception {
 
     public void testMixedSemicolonAuthorOrderKeepsPerNameVariations() throws Exception {
         List<String> naturalFirst = authorQueryTokens("Kepler 1362 b; Smith, John Paul");
