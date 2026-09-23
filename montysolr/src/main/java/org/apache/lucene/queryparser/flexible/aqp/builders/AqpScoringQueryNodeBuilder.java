@@ -41,6 +41,12 @@ public class AqpScoringQueryNodeBuilder implements StandardQueryBuilder {
         Query query = (Query) queryNode.getChildren().get(0).getTag(
                 QueryTreeBuilder.QUERY_TREE_BUILDER_TAGID);
 
+        // trending_overlap exposes a count, not a relevance score. Preserve that
+        // metric while keeping classic-score pushdown for other query types.
+        if (query instanceof org.apache.lucene.search.ReaderOverlapQuery) {
+            return query;
+        }
+
         Query pushed = pushClassicScore(query, q.getSource(), q.getModifier(), true);
         return pushed == null ? wrapQuery(query, q.getSource(), q.getModifier()) : pushed;
     }
