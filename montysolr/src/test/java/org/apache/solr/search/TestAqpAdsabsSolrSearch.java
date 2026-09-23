@@ -2021,6 +2021,38 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='9882']");
     }
 
+    public void testCoreadsDoesNotTruncateReaderTerms() throws Exception {
+        List<String> seed = new ArrayList<String>();
+        List<String> seedReaders = new ArrayList<String>();
+        seed.add("id");
+        seed.add("10000");
+        seed.add("author");
+        seed.add("coreadsseed");
+        for (int i = 0; i < 1025; i++) {
+            String reader = String.format("coreads-reader-%04d", i);
+            seedReaders.add(reader);
+            seed.add("reader");
+            seed.add(reader);
+        }
+        assertU(addDocs(seed.toArray(new String[0])));
+
+        assertU(addDocs("id", "10001", "reader", seedReaders.get(0),
+                "reader", seedReaders.get(1)));
+        for (int i = 2; i < 1025; i++) {
+            assertU(addDocs("id", Integer.toString(10002 + i), "reader",
+                    String.format("coreads-reader-%04d", i)));
+        }
+        assertU(addDocs("id", "12000", "reader", "coreads-reader-unshared"));
+        assertU(commit());
+
+        // More than Lucene's default Boolean clause limit is represented as
+        // postings, not BooleanQuery clauses.  The seed has 1025 overlaps,
+        // the double candidate has two, and each single candidate has one.
+        assertQ(req("defType", "aqp", "q", "coreads(author:coreadsseed)"),
+                "//*[@numFound='1025']",
+                "//doc[1]/str[@name='id'][.='10000']",
+                "//doc[2]/str[@name='id'][.='10001']");
+    }
     public void testWildcardOnlyFieldQueries() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "title:*", "aqp.allow.leading_wildcard", "true"), "title:*",
                 PrefixQuery.class);
