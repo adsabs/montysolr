@@ -9,8 +9,7 @@ import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.search.BooleanClause.Occur;
 import org.apache.lucene.search.BooleanQuery.Builder;
-import org.apache.lucene.util.BytesRefBuilder;
-import org.apache.solr.legacy.LegacyNumericUtils;
+import org.apache.lucene.document.IntPoint;
 import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.search.CitationCache;
 import org.apache.solr.search.SolrIndexSearcher;
@@ -82,6 +81,8 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         for (int k = 0; k < randi.length; k++) {
             thisDoc.clear();
             thisDoc.add("id");
+            thisDoc.add(String.valueOf(k + start));
+            thisDoc.add("numeric_id");
             thisDoc.add(String.valueOf(k + start));
             thisDoc.add("bibcode");
             thisDoc.add("b" + (k + start));
@@ -175,8 +176,8 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         searcher.search(new SecondOrderQuery(new MatchAllDocsQuery(), coll), 10);
 
         for (Integer i = 0; i < maxHits; i++) {
-            BytesRefBuilder br = numericId(i);
-            ScoreDoc[] doc = searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000).scoreDocs;
+            Query idQuery = IntPoint.newExactQuery("numeric_id", i);
+            ScoreDoc[] doc = searcher.search(idQuery, 1000).scoreDocs;
 
             if (doc.length == 0) continue;
 
@@ -187,7 +188,7 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
             ScoreDoc[] hits =
                     searcher.search(
                                     new SecondOrderQuery(
-                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            idQuery,
                                             new SecondOrderCollectorCites(
                                                     referencesWrapper, new String[] {"reference"})),
                                     maxHitsFound)
@@ -197,7 +198,7 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
             hits =
                     searcher.search(
                                     new SecondOrderQuery(
-                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            idQuery,
                                             new SecondOrderCollectorCitesRAM(referencesWrapper),
                                             false),
                                     maxHitsFound)
@@ -222,10 +223,8 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         HashMap<Integer, int[]> citations = invert(references);
 
         for (Integer i = 0; i < maxHits; i++) {
-            BytesRefBuilder br = numericId(i);
-            ScoreDoc[] doc =
-                    searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000)
-                            .scoreDocs;
+            Query idQuery = IntPoint.newExactQuery("numeric_id", i);
+            ScoreDoc[] doc = searcher.search(idQuery, 1000).scoreDocs;
 
             if (doc.length == 0) continue;
 
@@ -236,7 +235,7 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
             ScoreDoc[] hits =
                     searcher.search(
                                     new SecondOrderQuery(
-                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            idQuery,
                                             new SecondOrderCollectorCitedBy(citationsWrapper),
                                             false),
                                     maxHitsFound)
@@ -259,10 +258,8 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         SolrCacheWrapper citationsWrapper = new SolrCacheWrapper.CitationsCache(cache);
 
         for (Integer i = 0; i < maxHits; i++) {
-            BytesRefBuilder br = numericId(i);
-            ScoreDoc[] doc =
-                    searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000)
-                            .scoreDocs;
+            Query idQuery = IntPoint.newExactQuery("numeric_id", i);
+            ScoreDoc[] doc = searcher.search(idQuery, 1000).scoreDocs;
 
             if (doc.length == 0) continue;
 
@@ -275,13 +272,8 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
             Query expected = builder.build();
 
             builder = new BooleanQuery.Builder();
-            builder.add(
-                    new BooleanClause(
-                            new SecondOrderQuery(
-                                    new TermQuery(new Term("id", br.get().utf8ToString())),
-                                    new SecondOrderCollectorCitedBy(citationsWrapper),
-                                    false),
-                            Occur.MUST));
+            builder.add(new BooleanClause(new SecondOrderQuery(idQuery,
+                    new SecondOrderCollectorCitedBy(citationsWrapper), false), Occur.MUST));
             builder.add(new BooleanClause(new TermQuery(new Term("year", "1995")), Occur.MUST));
             Query seeked = builder.build();
 
@@ -319,11 +311,6 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         return tempReq.getSearcher();
     }
 
-    private BytesRefBuilder numericId(int id) {
-        BytesRefBuilder br = new BytesRefBuilder();
-        LegacyNumericUtils.intToPrefixCoded(id, 0, br);
-        return br;
-    }
 
     private void assertScoreDocsEqual(ScoreDoc[] a, ScoreDoc[] b) {
         ArrayList<Integer> hitsA = new ArrayList<Integer>();
