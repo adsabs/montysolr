@@ -7,6 +7,7 @@ import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.NumericDocValues;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
 import org.apache.lucene.queryparser.flexible.aqp.NestedParseException;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHandler;
@@ -680,6 +681,8 @@ public class AqpAdsabsSubQueryProvider implements
                     fields.addAll(getFields(((BoostQuery) query).getQuery()));
                 } else if (query instanceof ConstantScoreQuery) {
                     fields.addAll(getFields(((ConstantScoreQuery) query).getQuery()));
+                } else if (query instanceof FunctionScoreQuery functionScoreQuery) {
+                    fields.addAll(getFields(functionScoreQuery.getWrappedQuery()));
                 } else if (query instanceof MultiTermQuery) {
                     fields.add(((MultiTermQuery) query).getField());
                 } else if (query instanceof DisjunctionMaxQuery) {
