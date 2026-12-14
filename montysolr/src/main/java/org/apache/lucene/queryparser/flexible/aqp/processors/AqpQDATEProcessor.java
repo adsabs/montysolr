@@ -4,6 +4,7 @@ import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHan
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpFeedback;
 import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpANTLRNode;
 import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpOrQueryNode;
+import org.apache.lucene.queryparser.flexible.aqp.util.AqpUtils;
 import org.apache.lucene.queryparser.flexible.core.QueryNodeException;
 import org.apache.lucene.queryparser.flexible.core.config.QueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.core.nodes.FieldQueryNode;
@@ -42,7 +43,7 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
 
         AqpANTLRNode subChild = (AqpANTLRNode) node.getChildren().get(0);
         String input = subChild.getTokenInput();
-        String explicitField = getExplicitField(node);
+        String explicitField = AqpUtils.getExplicitField(node);
         boolean yearRange = isYearRange(input);
         boolean unfieldedYearRange = yearRange && explicitField == null;
         boolean yearFieldRange = yearRange && (unfieldedYearRange || "year".equals(explicitField));
@@ -94,7 +95,7 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
 
         }
         boolean expandYears = Boolean.TRUE.equals(queryConfig.get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.SOLR_READY))
-                && isDateRangeField(node, dateField);
+                && (explicitField == null || dateField.equals(explicitField));
         if (unfieldedYearRange && expandYears) {
             // Unfielded year ranges can match records indexed with either date or year values.
             String dateLower = expandLowerYear(lower);
@@ -134,39 +135,12 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
     }
 
     private boolean isYearRange(String input) {
-        if (input == null || input.length() != 9 || input.charAt(4) != '-') {
-            return false;
-        }
-        for (int i = 0; i < input.length(); i++) {
-            if (i == 4) {
-                continue;
-            }
-            char c = input.charAt(i);
-            if (c < '0' || c > '9') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private String getExplicitField(AqpANTLRNode node) {
-        String explicitField = null;
-        QueryNode ancestor = node.getParent();
-        while (ancestor != null) {
-            if (ancestor instanceof AqpANTLRNode && ((AqpANTLRNode) ancestor).getTokenLabel().equals("FIELD")) {
-                AqpANTLRNode fieldNode = (AqpANTLRNode) ancestor;
-                List<QueryNode> children = fieldNode.getChildren();
-                if (children != null && children.size() > 1 && children.get(0) instanceof AqpANTLRNode fieldName) {
-                    explicitField = fieldName.getTokenInput();
-                }
-            }
-            ancestor = ancestor.getParent();
-        }
-        return explicitField;
+        return input != null && input.length() == 9 && input.charAt(4) == '-'
+                && isAsciiDigits(input, 0, 4) && isAsciiDigits(input, 5, 9);
     }
 
     private String expandLowerYear(String value) {
-        if (value.length() == 4 && isDigits(value, 0, 4)) {
+        if (value.length() == 4 && isAsciiDigits(value, 0, 4)) {
             return Year.of(Integer.parseInt(value)).atDay(1)
                     .atStartOfDay(ZoneOffset.UTC).toInstant().toString();
         }
@@ -174,24 +148,20 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
     }
 
     private String expandUpperYear(String value) {
-        if (value.length() == 4 && isDigits(value, 0, 4)) {
+        if (value.length() == 4 && isAsciiDigits(value, 0, 4)) {
             return Year.of(Integer.parseInt(value)).plusYears(1).atDay(1)
                     .atStartOfDay(ZoneOffset.UTC).toInstant().toString();
         }
         return value;
     }
 
-    private boolean isDigits(String value, int start, int end) {
+    private boolean isAsciiDigits(String value, int start, int end) {
         for (int i = start; i < end; i++) {
-            if (!Character.isDigit(value.charAt(i))) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
                 return false;
             }
         }
         return true;
-    }
-
-    private boolean isDateRangeField(AqpANTLRNode node, String dateField) {
-        String explicitField = getExplicitField(node);
-        return explicitField == null || dateField.equals(explicitField);
     }
 }

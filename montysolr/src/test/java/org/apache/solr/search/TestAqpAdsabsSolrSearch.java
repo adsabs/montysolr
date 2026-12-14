@@ -201,6 +201,11 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='2']",
                 "//doc/str[@name='id'][.='7014']",
                 "//doc/str[@name='id'][.='7015']");
+        assertQ(req("defType", "aqp", "q", "date:(year:1995-1996)",
+                        "fq", "{!terms f=id}7014,7015,7016"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7014']",
+                "//doc/str[@name='id'][.='7015']");
     }
 
 
