@@ -12,6 +12,8 @@ import org.apache.lucene.queryparser.flexible.messages.MessageImpl;
 import org.apache.lucene.queryparser.flexible.standard.nodes.TermRangeQueryNode;
 import org.apache.lucene.queryparser.flexible.standard.parser.EscapeQuerySyntaxImpl;
 
+import java.time.Year;
+import java.time.ZoneOffset;
 import java.util.List;
 
 public class AqpQDATEProcessor extends AqpQProcessorPost {
@@ -165,14 +167,16 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
 
     private String expandLowerYear(String value) {
         if (value.length() == 4 && isDigits(value, 0, 4)) {
-            return value + "-01-01T00:00:00Z";
+            return Year.of(Integer.parseInt(value)).atDay(1)
+                    .atStartOfDay(ZoneOffset.UTC).toInstant().toString();
         }
         return value;
     }
 
     private String expandUpperYear(String value) {
         if (value.length() == 4 && isDigits(value, 0, 4)) {
-            return value + "-01-01T00:00:00Z+1YEAR";
+            return Year.of(Integer.parseInt(value)).plusYears(1).atDay(1)
+                    .atStartOfDay(ZoneOffset.UTC).toInstant().toString();
         }
         return value;
     }
