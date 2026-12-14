@@ -168,6 +168,30 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         }
     }
 
+    public void testGroupedDateYearRangeQueries() throws Exception {
+        assertU(adoc("id", "7008", "bibcode", "grouped-year-lower", "year", "1900"));
+        assertU(adoc("id", "7009", "bibcode", "grouped-year-upper", "year", "1950"));
+        assertU(adoc("id", "7010", "bibcode", "grouped-year-outside", "year", "1951"));
+        assertU(adoc("id", "7011", "bibcode", "grouped-title-lower", "title", "1900"));
+        assertU(adoc("id", "7012", "bibcode", "grouped-title-upper", "title", "1950"));
+        assertU(adoc("id", "7013", "bibcode", "grouped-title-outside", "title", "1951"));
+        assertU(commit("waitSearcher", "true"));
+        assertQueryEquals(req("defType", "aqp", "q", "year:(1900-1950)"),
+                "year:[1900 TO 1950]", TermRangeQuery.class);
+        assertQ(req("defType", "aqp", "q", "year:(1900-1950)",
+                        "fq", "{!terms f=id}7008,7009,7010"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7008']",
+                "//doc/str[@name='id'][.='7009']");
+        assertQueryEquals(req("defType", "aqp", "q", "title:(1900-1950)"),
+                "title:[1900 TO 1950]", TermRangeQuery.class);
+        assertQ(req("defType", "aqp", "q", "title:(1900-1950)",
+                        "fq", "{!terms f=id}7011,7012,7013"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7011']",
+                "//doc/str[@name='id'][.='7012']");
+    }
+
 
     public void testUnfieldedSearch() throws Exception {
         assertU(adoc("id", "2101", "bibcode", "2101test", "title", "netpune atmospheres"));

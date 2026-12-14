@@ -215,6 +215,9 @@ public class TestAqpAdsabs extends AqpTestAbstractCase {
         assertQueryEquals("year:1-2018~1", wsa, "year:1-2018~1", FuzzyQuery.class);
         assertQueryEquals("year:1\\-2018", wsa, "year:1-2018");
 
+        assertQueryEquals("year:(1900-1950)", null, "year:[1900 TO 1950]");
+        assertQueryEquals("title:(1900-1950)", null, "title:[1900 TO 1950]");
+
         QueryNodeException error = expectThrows(QueryNodeException.class,
                 () -> getQuery("year:1998-02", null));
         assertTrue(error.getMessage(), error.getMessage().contains("specify both years with four digits"));
