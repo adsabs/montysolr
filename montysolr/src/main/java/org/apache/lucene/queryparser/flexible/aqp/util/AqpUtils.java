@@ -4,6 +4,8 @@ import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpANTLRNode;
 import org.apache.lucene.queryparser.flexible.core.nodes.FieldQueryNode;
 import org.apache.lucene.queryparser.flexible.core.nodes.QueryNode;
 
+import java.util.List;
+
 public class AqpUtils {
 
     public enum Modifier {
@@ -41,6 +43,23 @@ public class AqpUtils {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the outermost explicit field enclosing a syntax node, or null if unfielded.
+     * Enclosing fields override nested fields, as in AqpFIELDProcessor.
+     */
+    public static String getExplicitField(QueryNode node) {
+        String explicitField = null;
+        for (QueryNode ancestor = node.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
+            if (ancestor instanceof AqpANTLRNode fieldNode && "FIELD".equals(fieldNode.getTokenLabel())) {
+                List<QueryNode> children = fieldNode.getChildren();
+                if (children != null && children.size() > 1 && children.get(0) instanceof AqpANTLRNode fieldName) {
+                    explicitField = fieldName.getTokenInput();
+                }
+            }
+        }
+        return explicitField;
     }
 
     public static void applyFieldToAllChildren(String field, QueryNode node) {

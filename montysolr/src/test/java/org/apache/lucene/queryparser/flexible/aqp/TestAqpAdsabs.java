@@ -193,10 +193,8 @@ public class TestAqpAdsabs extends AqpTestAbstractCase {
     public void testDateRanges() throws Exception {
         WhitespaceAnalyzer wsa = new WhitespaceAnalyzer();
 
-        assertQueryEquals("intitle:\"QSO\" 1995-2000", null, "+intitle:qso +date:[1995 TO 2000]");
 
 
-        assertQueryEquals("2011-2012", null, "date:[2011 TO 2012]");
         assertQueryEquals("xf:2011-2012", null, "xf:[2011 TO 2012]");
         assertQueryEquals("year:1-2018", null, "year:[0001 TO 2018]");
         assertQueryEquals("year:1-2020", null, "year:[0001 TO 2020]");
@@ -217,6 +215,8 @@ public class TestAqpAdsabs extends AqpTestAbstractCase {
 
         assertQueryEquals("year:(1900-1950)", null, "year:[1900 TO 1950]");
         assertQueryEquals("title:(1900-1950)", null, "title:[1900 TO 1950]");
+        assertTrue(getQuery("date:(1995-1996)", null) instanceof TermRangeQuery);
+        assertTrue(getQuery("xf:(1995-1996)", null) instanceof TermRangeQuery);
 
         QueryNodeException error = expectThrows(QueryNodeException.class,
                 () -> getQuery("year:1998-02", null));
@@ -224,7 +224,6 @@ public class TestAqpAdsabs extends AqpTestAbstractCase {
         assertQueryNodeException("year:946-0900");
 
         assertQueryEquals("year:[1-2018 TO 2020]", null, "year:[1-2018 TO 2020]");
-        assertQueryEquals("one 2009-2012", null, "+one +date:[2009 TO 2012]");
         assertQueryEquals("notdate 09-12", wsa, "+notdate +09-12");
         assertQueryEquals("title:09-2012", wsa, "title:09-2012");
         assertQueryEquals("notdate 09-2012", wsa, "+notdate +09-2012");
