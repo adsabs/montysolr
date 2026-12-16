@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 
 
 public class BatchProviderDumpBibcodes extends BatchProvider {
@@ -49,9 +48,8 @@ public class BatchProviderDumpBibcodes extends BatchProvider {
 
         FixedBitSet bits = new FixedBitSet(locReq.getSearcher().maxDoc());
 
-
         // construct a filter
-        BufferedReader br = new BufferedReader(new FileReader(input));
+        BufferedReader br = openBatchInput(input);
         String line;
         Integer docid;
         while ((line = br.readLine()) != null) {

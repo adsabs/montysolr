@@ -465,7 +465,7 @@ public class AuthorUtils {
         }
     }
 
-    private static class Resolution {
+    static final class Resolution {
         private final String[] suffixes;
         private String mustMatch = "";
         private String mustNotMatch = "";

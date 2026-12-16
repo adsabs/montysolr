@@ -319,9 +319,12 @@ public class AuthorShortNameUpgradeFilterFactory extends PersistingMapTokenFilte
                                 String[] names = getNames(sides[1]);
                                 parts = AuthorUtils.splitName(sides[0]);
                                 if (isLongForm(parts) && containsLongForm(names) > 0) {
-                                    newBr.append(escape(makeShortForm(parts)) + "=>" +
-                                            sides[0] + "," +
-                                            buildLine(names));
+                                    newBr.append(
+                                            escape(makeShortForm(parts))
+                                                    + "=>"
+                                                    + sides[0]
+                                                    + ","
+                                                    + buildLine(names));
                                     newBr.append("\n");
                                 }
                             } else {
@@ -330,17 +333,15 @@ public class AuthorShortNameUpgradeFilterFactory extends PersistingMapTokenFilte
                                     String newLine = buildLine(names);
                                     for (int i = 0; i < names.length; i++) {
                                         parts = AuthorUtils.splitName(sides[i]);
-                                        if (isLongForm(parts)) {
-                                            newBr.append(escape(makeShortForm(parts)) + "=>" +
-                                                    newLine);
-                                            newBr.append("\n");
-                                        }
+                                        appendImplicitShortNameRule(newBr, parts, newLine);
                                     }
                                 }
                             }
                         }
                     } catch (IllegalArgumentException e) {
-                        ParseException ex = new ParseException("Invalid synonym rule at line " + br.getLineNumber(), 0);
+                        ParseException ex =
+                                new ParseException(
+                                        "Invalid synonym rule at line " + br.getLineNumber(), 0);
                         ex.initCause(e);
                         throw ex;
                     } finally {
@@ -348,9 +349,10 @@ public class AuthorShortNameUpgradeFilterFactory extends PersistingMapTokenFilte
                     }
 
                     // pass the modified synonym to the builder to create a synonym map
-                    super.add(new InputStreamReader(new ByteArrayInputStream(newBr.toString().getBytes()),
-                            StandardCharsets.UTF_8.newDecoder()));
-
+                    super.add(
+                            new InputStreamReader(
+                                    new ByteArrayInputStream(newBr.toString().getBytes()),
+                                    StandardCharsets.UTF_8.newDecoder()));
                 }
 
                 @Override
@@ -390,34 +392,9 @@ public class AuthorShortNameUpgradeFilterFactory extends PersistingMapTokenFilte
                     return out.toString();
                 }
 
-
                 private String unescape(String s) {
-                    return s.replace("\\ ", " ").replace("\\" + charSeparator, charSeparator.toString());
-                }
-
-
-                private String escape(String s) {
-                    return s.replace(" ", "\\ ").replace(",", "\\,");
-                }
-
-
-                private String makeShortForm(String[] parts) {
-                    StringBuilder out = new StringBuilder();
-                    out.append(parts[0]);
-                    for (int i = 1; i < parts.length; i++) {
-                        out.append(" ");
-                        out.append(parts[i].charAt(0));
-                    }
-                    return out.toString();
-                }
-
-                private boolean isLongForm(String[] parts) {
-                    boolean res = false;
-                    for (int i = 1; i < parts.length; i++) {
-                        if (parts[i].length() > 1)
-                            return true;
-                    }
-                    return res;
+                    return s.replace("\\ ", " ")
+                            .replace("\\" + charSeparator, charSeparator.toString());
                 }
 
                 private int containsLongForm(String[] names) {
@@ -430,6 +407,36 @@ public class AuthorShortNameUpgradeFilterFactory extends PersistingMapTokenFilte
                     return i;
                 }
             };
+        }
+
+        static void appendImplicitShortNameRule(
+                StringBuffer rules, String[] parts, String newLine) {
+            if (isLongForm(parts)) {
+                rules.append(escape(makeShortForm(parts)) + "=>" + newLine);
+                rules.append("\n");
+            }
+        }
+
+        private static String escape(String s) {
+            return s.replace(" ", "\\ ").replace(",", "\\,");
+        }
+
+        private static String makeShortForm(String[] parts) {
+            StringBuilder out = new StringBuilder();
+            out.append(parts[0]);
+            for (int i = 1; i < parts.length; i++) {
+                out.append(" ");
+                out.append(parts[i].charAt(0));
+            }
+            return out.toString();
+        }
+
+        private static boolean isLongForm(String[] parts) {
+            boolean res = false;
+            for (int i = 1; i < parts.length; i++) {
+                if (parts[i].length() > 1) return true;
+            }
+            return res;
         }
     }
 

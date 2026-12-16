@@ -8,30 +8,24 @@ import java.util.Set;
 
 public class TestAuthorVariations extends TestCase {
 
-    public void xtestgetNameVariations() {
-        Set<String> name = AuthorQueryVariations.getQueryVariationsInclRegex("Hector, Gomez Q");
-        for (String n : name) {
-            System.out.println(n);
-        }
+    public void testSurnameOnlyInputGeneratesASynonymPatternRatherThanALiteral() {
+        var expected = Set.of("Quintero,.*");
+        assertEquals(expected, AuthorQueryVariations.getQueryVariations("Quintero"));
+        assertEquals(expected, AuthorQueryVariations.getQueryVariationsInclRegex("Quintero"));
+    }
 
-        System.out.println("-------------");
-        name = AuthorQueryVariations.getQueryVariations("Hector, Gomez Q");
-        for (String n : name) {
-            System.out.println(n);
-        }
-
-        System.out.println("-------------");
-
-        name = AuthorQueryVariations.getQueryVariationsInclRegex("H quintero gomez");
-        for (String n : name) {
-            System.out.println(n);
-        }
-
-        System.out.println("-------------");
-        name = AuthorQueryVariations.getQueryVariations("H quintero gomez");
-        for (String n : name) {
-            System.out.println(n);
-        }
+    public void testInitialMiddleNameAddsPatternsOnlyAtQueryTime() {
+        var synonymPatterns = Set.of("Quintero,", "Quintero, Maria", "Quintero, M");
+        assertEquals(
+                synonymPatterns, AuthorQueryVariations.getQueryVariations("Quintero, Maria C"));
+        assertEquals(
+                Set.of(
+                        "Quintero,",
+                        "Quintero, Maria",
+                        "Quintero, M",
+                        "Quintero, Maria C.*",
+                        "Quintero, M C.*"),
+                AuthorQueryVariations.getQueryVariationsInclRegex("Quintero, Maria C"));
     }
 
     public void testgenerateNameVariations1() {

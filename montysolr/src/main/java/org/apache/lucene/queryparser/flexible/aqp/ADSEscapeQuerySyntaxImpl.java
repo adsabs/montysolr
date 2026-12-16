@@ -53,8 +53,9 @@ public class ADSEscapeQuerySyntaxImpl implements EscapeQuerySyntax {
 
         // regular escapable Char for terms
         for (int i = 0; i < escapableTermChars.length; i++) {
-            buffer = replaceIgnoreCase(buffer, escapableTermChars[i].toLowerCase(locale),
-                    "\\", locale);
+            buffer =
+                    escapeCharacter(
+                            buffer, escapableTermChars[i].toLowerCase(locale).charAt(0), locale);
         }
 
         // First Character of a term as more escaping chars
@@ -76,16 +77,14 @@ public class ADSEscapeQuerySyntaxImpl implements EscapeQuerySyntax {
         CharSequence buffer = str;
 
         for (int i = 0; i < escapableQuotedChars.length; i++) {
-            buffer = replaceIgnoreCase(buffer, escapableTermChars[i].toLowerCase(locale),
-                    "\\", locale);
+            buffer =
+                    escapeCharacter(
+                            buffer, escapableTermChars[i].toLowerCase(locale).charAt(0), locale);
         }
         return buffer;
     }
 
     private static final CharSequence escapeTerm(CharSequence term, Locale locale) {
-        if (term == null)
-            return term;
-
         // Escape single Chars
         term = escapeChar(term, locale);
         term = escapeWhiteChar(term, locale);
@@ -98,66 +97,21 @@ public class ADSEscapeQuerySyntaxImpl implements EscapeQuerySyntax {
         return term;
     }
 
-    /**
-     * replace with ignore case
-     *
-     * @param string     string to get replaced
-     * @param sequence1  the old character sequence in lowercase
-     * @param escapeChar the new character to prefix sequence1 in return string.
-     * @return the new String
-     */
-    private static CharSequence replaceIgnoreCase(CharSequence string,
-                                                  CharSequence sequence1, CharSequence escapeChar, Locale locale) {
-        if (escapeChar == null || sequence1 == null || string == null)
-            throw new NullPointerException();
-
-        // empty string case
-        int count = string.length();
-        int sequence1Length = sequence1.length();
-        if (sequence1Length == 0) {
-            StringBuilder result = new StringBuilder((count + 1)
-                    * escapeChar.length());
-            result.append(escapeChar);
-            for (int i = 0; i < count; i++) {
-                result.append(string.charAt(i));
-                result.append(escapeChar);
+    private static CharSequence escapeCharacter(CharSequence text, char ch, Locale locale) {
+        int count = text.length();
+        int start = 0;
+        String value = text.toString();
+        String lower = value.toLowerCase(locale);
+        StringBuilder result = null;
+        int index;
+        while (start < count && (index = lower.indexOf(ch, start)) != -1) {
+            if (result == null) {
+                result = new StringBuilder();
             }
-            return result.toString();
+            result.append(value, start, index).append('\\').append(value, index, index + 1);
+            start = index + 1;
         }
-
-        // normal case
-        StringBuilder result = new StringBuilder();
-        char first = sequence1.charAt(0);
-        int start = 0, copyStart = 0, firstIndex;
-        while (start < count) {
-            if ((firstIndex = string.toString().toLowerCase(locale).indexOf(first,
-                    start)) == -1)
-                break;
-            boolean found = true;
-            if (sequence1.length() > 1) {
-                if (firstIndex + sequence1Length > count)
-                    break;
-                for (int i = 1; i < sequence1Length; i++) {
-                    if (string.toString().toLowerCase(locale).charAt(firstIndex + i) != sequence1
-                            .charAt(i)) {
-                        found = false;
-                        break;
-                    }
-                }
-            }
-            if (found) {
-                result.append(string.toString(), copyStart, firstIndex);
-                result.append(escapeChar);
-                result.append(string.toString(), firstIndex, firstIndex + sequence1Length);
-                copyStart = start = firstIndex + sequence1Length;
-            } else {
-                start = firstIndex + 1;
-            }
-        }
-        if (result.length() == 0 && copyStart == 0)
-            return string;
-        result.append(string.toString().substring(copyStart));
-        return result.toString();
+        return result == null ? text : result.append(value, start, value.length()).toString();
     }
 
     /**
@@ -175,8 +129,9 @@ public class ADSEscapeQuerySyntaxImpl implements EscapeQuerySyntax {
         CharSequence buffer = str;
 
         for (int i = 0; i < escapableWhiteChars.length; i++) {
-            buffer = replaceIgnoreCase(buffer, escapableWhiteChars[i].toLowerCase(locale),
-                    "\\", locale);
+            buffer =
+                    escapeCharacter(
+                            buffer, escapableWhiteChars[i].toLowerCase(locale).charAt(0), locale);
         }
         return buffer;
     }

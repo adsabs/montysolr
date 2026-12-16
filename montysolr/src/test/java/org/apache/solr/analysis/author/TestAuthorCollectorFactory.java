@@ -15,140 +15,114 @@ import java.util.regex.Pattern;
 
 public class TestAuthorCollectorFactory extends BaseTokenStreamTestCase {
 
-    public void testCollector() throws IOException, InterruptedException {
+    public void testEmitsInputAndTransliteratedTokens() throws IOException {
+        assertTokens(
+                String.format("%s,%s", AuthorUtils.AUTHOR_INPUT, AuthorUtils.AUTHOR_TRANSLITERATED),
+                true,
+                new String[] {
+                    "MÜLLER, BILL",
+                    "MUELLER, BILL",
+                    "MULLER, BILL",
+                    "MÜller, Bill",
+                    "MUEller, Bill",
+                    "MUller, Bill"
+                },
+                new String[] {
+                    AuthorUtils.AUTHOR_INPUT,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_INPUT,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_TRANSLITERATED
+                });
+    }
 
+    public void testEmitsOnlyInputTokens() throws IOException {
+        assertTokens(
+                AuthorUtils.AUTHOR_INPUT,
+                true,
+                new String[] {"MÜLLER, BILL", "MÜller, Bill"},
+                new String[] {AuthorUtils.AUTHOR_INPUT, AuthorUtils.AUTHOR_INPUT});
+    }
 
+    public void testDoesNotEmitTransliteratedTokensWhenDisabled() throws IOException {
+        assertTokens(
+                AuthorUtils.AUTHOR_TRANSLITERATED,
+                false,
+                new String[] {"MÜLLER, BILL", "MÜller, Bill"},
+                new String[] {AuthorUtils.AUTHOR_INPUT, AuthorUtils.AUTHOR_INPUT});
+    }
+
+    public void testUnrecognizedTokenTypesEmitAllTokens() throws IOException {
+        assertTokens(
+                "foo",
+                false,
+                new String[] {
+                    "MÜLLER, BILL",
+                    "MUELLER, BILL",
+                    "MULLER, BILL",
+                    "MÜller, Bill",
+                    "MUEller, Bill",
+                    "MUller, Bill"
+                },
+                new String[] {
+                    AuthorUtils.AUTHOR_INPUT,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_INPUT,
+                    AuthorUtils.AUTHOR_TRANSLITERATED,
+                    AuthorUtils.AUTHOR_TRANSLITERATED
+                });
+    }
+
+    public void testCollectorRejectsAnUnknownOptionAfterReadingTokenTypes() {
+        var error =
+                expectThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new AuthorCollectorFactory(
+                                        new HashMap<>(
+                                                Map.of(
+                                                        "tokenTypes",
+                                                        AuthorUtils.AUTHOR_INPUT,
+                                                        "emitToken",
+                                                        "true"))));
+        assertTrue(error.getMessage(), error.getMessage().contains("emitToken"));
+    }
+
+    private void assertTokens(
+            String tokenTypes, boolean emitTokens, String[] expectedTerms, String[] expectedTypes)
+            throws IOException {
         Map<String, String> args = new HashMap<String, String>();
-        args.put("tokenTypes", String.format("%s,%s", AuthorUtils.AUTHOR_INPUT,
-                AuthorUtils.AUTHOR_TRANSLITERATED));
-        args.put("emitTokens", "true");
+        args.put("tokenTypes", tokenTypes);
+        args.put("emitTokens", Boolean.toString(emitTokens));
 
         AuthorCollectorFactory factory = new AuthorCollectorFactory(args);
         factory.setExplicitLuceneMatchVersion(true);
+        AuthorNormalizeFilterFactory normFactory =
+                new AuthorNormalizeFilterFactory(new HashMap<String, String>());
+        AuthorTransliterationFactory transliteratorFactory =
+                new AuthorTransliterationFactory(new HashMap<String, String>());
 
-        AuthorNormalizeFilterFactory normFactory = new AuthorNormalizeFilterFactory(new HashMap<String, String>());
-        AuthorTransliterationFactory transliteratorFactory = new AuthorTransliterationFactory(new HashMap<String, String>());
+        Tokenizer tokenizer = new PatternTokenizer(Pattern.compile(";"), -1);
+        tokenizer.setReader(new StringReader("MÜLLER, BILL;MÜller, Bill"));
+        TokenStream stream =
+                factory.create(transliteratorFactory.create(normFactory.create(tokenizer)));
+        try {
+            assertTrue(stream instanceof AuthorCollectorFilter);
+            stream.reset();
 
-        //create the synonym writer for the test MÜLLER, BILL
-        TokenStream stream = new PatternTokenizer(Pattern.compile(";"), -1);
-        ((Tokenizer) stream).setReader(new StringReader("MÜLLER, BILL;MÜller, Bill"));
-        TokenStream ts = factory.create(transliteratorFactory.create(normFactory.create(stream)));
-        assertTrue(ts instanceof AuthorCollectorFilter);
-        ts.reset();
-
-        TypeAttribute typeAtt = ts.getAttribute(TypeAttribute.class);
-        CharTermAttribute termAtt = ts.getAttribute(CharTermAttribute.class);
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜLLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUELLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MULLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUEller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        assertFalse(ts.incrementToken());
-        ts.close();
-
-        args.put("emitTokens", "true");
-        args.put("tokenTypes", AuthorUtils.AUTHOR_INPUT);
-        factory = new AuthorCollectorFactory(args);
-        stream = new PatternTokenizer(Pattern.compile(";"), -1);
-        ((Tokenizer) stream).setReader(new StringReader("MÜLLER, BILL;MÜller, Bill"));
-        ts = factory.create(transliteratorFactory.create(normFactory.create(stream)));
-        ts.reset();
-
-        typeAtt = ts.getAttribute(TypeAttribute.class);
-        termAtt = ts.getAttribute(CharTermAttribute.class);
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜLLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        assertFalse(ts.incrementToken());
-        ts.close();
-
-
-        args.put("emitTokens", "false");
-        args.put("tokenTypes", AuthorUtils.AUTHOR_TRANSLITERATED);
-        factory = new AuthorCollectorFactory(args);
-
-        stream = new PatternTokenizer(Pattern.compile(";"), -1);
-        ((Tokenizer) stream).setReader(new StringReader("MÜLLER, BILL;MÜller, Bill"));
-        ts = factory.create(transliteratorFactory.create(normFactory.create(stream)));
-        ts.reset();
-
-        typeAtt = ts.getAttribute(TypeAttribute.class);
-        termAtt = ts.getAttribute(CharTermAttribute.class);
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜLLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        assertFalse(ts.incrementToken());
-        ts.close();
-
-
-        args.put("emitTokens", "false");
-        args.put("tokenTypes", "foo");
-        factory = new AuthorCollectorFactory(args);
-        stream = new PatternTokenizer(Pattern.compile(";"), -1);
-        ((Tokenizer) stream).setReader(new StringReader("MÜLLER, BILL;MÜller, Bill"));
-        ts = factory.create(transliteratorFactory.create(normFactory.create(stream)));
-        ts.reset();
-
-        typeAtt = ts.getAttribute(TypeAttribute.class);
-        termAtt = ts.getAttribute(CharTermAttribute.class);
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜLLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUELLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MULLER, BILL");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MÜller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_INPUT, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUEller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        ts.incrementToken();
-        assertEquals(termAtt.toString(), "MUller, Bill");
-        assertEquals(AuthorUtils.AUTHOR_TRANSLITERATED, typeAtt.type());
-
-        assertFalse(ts.incrementToken());
+            TypeAttribute typeAtt = stream.getAttribute(TypeAttribute.class);
+            CharTermAttribute termAtt = stream.getAttribute(CharTermAttribute.class);
+            for (int i = 0; i < expectedTerms.length; i++) {
+                assertTrue(stream.incrementToken());
+                assertEquals(expectedTerms[i], termAtt.toString());
+                assertEquals(expectedTypes[i], typeAtt.type());
+            }
+            assertFalse(stream.incrementToken());
+        } finally {
+            stream.close();
+        }
     }
 
 

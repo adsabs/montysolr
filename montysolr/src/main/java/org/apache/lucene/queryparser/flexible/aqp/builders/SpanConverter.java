@@ -19,7 +19,7 @@ public class SpanConverter {
     private static final int MAX_POSITIONED_SLOP_FOR_EXACT_ALTERNATIVES = 64;
     private static final int MAX_POSITIONED_SLOP_ALTERNATIVES = 64;
     private static final int MAX_POSITIONED_SLOP_SEARCH_STEPS = 4096;
-
+    private static final SpanQuery[] EMPTY_CLAUSES = new SpanQuery[0];
 
     boolean wrapNonConvertible = false;
 
@@ -57,12 +57,6 @@ public class SpanConverter {
             return wrapBoost(convertSynonymToSpan(container), boost);
         } else if (q instanceof FunctionScoreQuery functionScoreQuery) {
             container.query = functionScoreQuery.getWrappedQuery();
-            return getSpanQuery(container);
-        } else if (q instanceof BoostQuery boostQuery) {
-            container.query = boostQuery.getQuery();
-            return getSpanQuery(container);
-        } else if (q instanceof ConstantScoreQuery constantScoreQuery) {
-            container.query = constantScoreQuery.getQuery();
             return getSpanQuery(container);
         }
 
@@ -127,9 +121,6 @@ public class SpanConverter {
     private SpanQuery convertMultiPhraseToSpan(SpanConverterContainer container) {
         MultiPhraseQuery q = (MultiPhraseQuery) container.query;
         Term[][] termArrays = q.getTermArrays();
-        if (termArrays.length == 0) {
-            return new EmptySpanQuery(q);
-        }
         SpanQuery[] clauses = convertTermArrays(termArrays);
         if (clauses == null) {
             return new EmptySpanQuery(q);
@@ -156,6 +147,9 @@ public class SpanConverter {
     }
 
     private SpanQuery[] convertTermArrays(Term[][] termArrays) {
+        if (termArrays.length == 0) {
+            return EMPTY_CLAUSES;
+        }
         SpanQuery[] clauses = new SpanQuery[termArrays.length];
         for (int i = 0; i < termArrays.length; i++) {
             Term[] terms = termArrays[i];
@@ -445,48 +439,6 @@ public class SpanConverter {
             return classHash() ^ query.hashCode();
         }
     }
-
-    class Leaf {
-        public List<BooleanClause> members = new ArrayList<BooleanClause>();
-        public BooleanClause left;
-        public Leaf right;
-
-        public Leaf(BooleanClause left, Leaf right) {
-            this.left = left;
-            this.right = right;
-        }
-    }
-
-    /*
-     * Creates a tree of the clauses, according to operator precedence:
-     *
-     * Thus: D +C -A -B becomes:
-     *
-     * - / \ A - / \ B + / \ C D
-     */
-    private Leaf constructTree(BooleanClause[] clauses) {
-        List<BooleanClause> toProcess = Arrays.asList(clauses);
-        Leaf leaf = new Leaf(null, null);
-        leaf.members = toProcess;
-
-        // from highest priority
-        // findNots(leaf);
-        // findAnds(leaf);
-        // findOrs(leaf);
-        return leaf;
-    }
-
-    private void findNots(Leaf leaf) {
-
-        for (BooleanClause m : leaf.members) {
-            if (m.getOccur().equals(Occur.MUST_NOT)) {
-                leaf.members.remove(m);
-                leaf.left = m;
-            }
-        }
-
-    }
-
 
     public static class ConstantPayloadFunction extends PayloadFunction {
 

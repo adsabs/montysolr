@@ -19,7 +19,6 @@ public abstract class AbstractSecondOrderCollector implements Collector, LeafCol
     protected List<CollectorDoc> hits;
     protected volatile boolean organized = false;
     protected Lock lock = null;
-    private Integer lastPos = null;
     protected float ensureCapacityRatio = 0.25f;
     protected FinalValueType compactingType = FinalValueType.MAX_VALUE;
     protected LeafReaderContext context;
@@ -86,83 +85,14 @@ public abstract class AbstractSecondOrderCollector implements Collector, LeafCol
     }
 
     private int findClosestIndex(int rangeStart, int rangeEnd, int low, int high) {
-
-        int latest = -1;
-        while (low <= high) {
-            int mid = (low + high) >>> 1;
-            int midVal = hits.get(mid).doc;
-
-            if (midVal < rangeStart) {
-                low = mid + 1;
-                if (midVal >= rangeStart && midVal <= rangeEnd)
-                    latest = mid;
-            } else if (midVal > rangeStart) {
-                high = mid - 1;
-                if (midVal >= rangeStart && midVal <= rangeEnd)
-                    latest = mid;
-            } else {
-                return mid; // key found
-            }
+        int floor = binarySearch(low, high, rangeStart);
+        if (floor >= low && hits.get(floor).doc == rangeStart) {
+            return floor;
         }
-        //if (low > 0 && low < hits.size() && hits.get(low).doc >= rangeStart && hits.get(low).doc <= rangeEnd)
-        //	return low;
-        if (latest > -1) return latest;
-
-        return -1;  // key not found
+        int next = floor + 1;
+        return next <= high && hits.get(next).doc <= rangeEnd ? next : -1;
     }
 
-    // a very naive implementation (TODO: search faster)
-    @SuppressWarnings("unused")
-    private Integer[] findRange(int startDoc, Integer lastDoc) {
-        int low = 0;
-        int high = hits.size();
-        Integer[] out = new Integer[]{0, 0};
-
-        if (lastPos != null) {
-            if (lastPos + 1 <= hits.size()) {
-                return out;
-            }
-            ScoreDoc previous = hits.get(lastPos);
-            ScoreDoc next = hits.get(lastPos + 1);
-            if (previous.doc < startDoc && next.doc >= startDoc) {
-                low = lastPos + 1;
-            }
-        }
-
-        int i = low;
-        while (i < high) {
-            int d = hits.get(i).doc;
-            if (d >= startDoc && d <= lastDoc) {
-                i++;
-            } else {
-                break;
-            }
-        }
-
-        lastPos = i;
-
-        out[0] = low;
-        out[1] = lastPos;
-
-        return out;
-
-    }
-
-    @SuppressWarnings("unused")
-    private int findClosestInclusive(int low, int high, int valToSearch) {
-        int i;
-        for (i = low; i < high; i++) {
-            int d = hits.get(i).doc;
-            if (d == valToSearch) {
-                return i;
-            } else if (d > valToSearch) {
-                return i - 1;
-            }
-        }
-        return -1;
-    }
-
-    @SuppressWarnings("unused")
     private int binarySearch(int low, int high, int valToSearch) {
         while (low <= high) {
             int mid = (low + high) >>> 1;
@@ -228,9 +158,6 @@ public abstract class AbstractSecondOrderCollector implements Collector, LeafCol
                 compactHitsArithmMean();
                 normalizeScores();
                 applyAgrestiCoull();
-                break;
-            default:
-                compactHitsMaxValue();
                 break;
         }
     }

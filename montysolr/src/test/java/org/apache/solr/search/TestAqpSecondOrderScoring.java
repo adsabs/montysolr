@@ -101,6 +101,44 @@ public class TestAqpSecondOrderScoring extends MontySolrQueryTestCase {
                 "//result/doc[2]/float[@name='score'][.='1.0']");
     }
 
+    public void testReviewsTextWeightChangesWhichSeedsMakeTheTopTwoHundred() {
+        var seedDocuments = new StringBuilder("<add>");
+        for (int i = 0; i < 200; i++) {
+            seedDocuments
+                    .append("<doc><field name=\"id\">")
+                    .append(98900 + i)
+                    .append("</field><field name=\"bibcode\">reviewseed")
+                    .append(i)
+                    .append("</field><field name=\"citation_count\">1</field>")
+                    .append("<field name=\"citation\">review-usual</field></doc>");
+        }
+        assertU(seedDocuments.append("</add>").toString());
+        assertU(
+                adoc(
+                        "id",
+                        "99100",
+                        "bibcode",
+                        "reviewseedpriority",
+                        "citation_count",
+                        "0",
+                        "citation",
+                        "review-priority"));
+        assertU(adoc("id", "99101", "bibcode", "review-usual"));
+        assertU(adoc("id", "99102", "bibcode", "review-priority"));
+        assertU(commit("waitSearcher", "true"));
+
+        String seeds = "(bibcode:reviewseed* OR bibcode:reviewseedpriority^50)";
+        assertQ(
+                req("defType", "aqp", "q", "reviews(" + seeds + ",0)", "fl", "bibcode,score"),
+                "//*[@numFound='1']",
+                "//doc[str[@name='bibcode']='review-usual']/float[@name='score'][.='200.0']");
+        assertQ(
+                req("defType", "aqp", "q", "reviews(" + seeds + ",1)", "fl", "bibcode,score"),
+                "//*[@numFound='2']",
+                "//doc[str[@name='bibcode']='review-usual']/float[@name='score'][.='199.0']",
+                "//doc[str[@name='bibcode']='review-priority']/float[@name='score'][.='1.0']");
+    }
+
     private void assertRelationshipCounts(String query) {
         assertQ(req("defType", "aqp", "q", query,
                         "rows", "2", "sort", "score desc,date desc", "fl", "bibcode,score"),

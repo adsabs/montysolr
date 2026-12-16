@@ -1,60 +1,142 @@
 package org.apache.solr.handler.batch;
 
-import org.adsabs.solr.AdsConfig.F;
-import org.apache.solr.request.SolrQueryRequest;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.util.FixedBitSet;
+import org.apache.solr.common.util.SimpleOrderedMap;
+import org.apache.solr.response.JSONDumper;
+import org.apache.solr.response.SolrQueryResponse;
+import org.junit.BeforeClass;
+import org.noggit.JSONParser;
+import org.noggit.ObjectBuilder;
 
-import java.io.File;
+import java.io.IOException;
+import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class TestBatchProviderDumpIndex extends BatchProviderTest {
-
-
-    public void test() throws Exception {
-
-        // now index some data
-        assertU(adoc(F.ID, "1", F.BIBCODE, "xxxxxxxxxxxx1", F.TYPE_ADS_TEXT, "green wall"));
-        assertU(adoc(F.ID, "2", F.BIBCODE, "xxxxxxxxxxxx2", F.TYPE_ADS_TEXT, "of trees"));
-        assertU(adoc(F.ID, "3", F.BIBCODE, "xxxxxxxxxxxx3", F.TYPE_ADS_TEXT, "blues sky"));
-        assertU(adoc(F.ID, "4", F.BIBCODE, "xxxxxxxxxxxx4", F.TYPE_ADS_TEXT, "of seas"));
-        assertU(adoc(F.ID, "5", F.BIBCODE, "xxxxxxxxxxxx5", F.TYPE_ADS_TEXT, "no fight"));
-        assertU(adoc(F.ID, "6", F.BIBCODE, "xxxxxxxxxxxx6", F.TYPE_ADS_TEXT, "for peace"));
-        assertU(commit());
-        // this creates another segment
-        assertU(adoc(F.ID, "7", F.BIBCODE, "xxxxxxxxxxxx7", F.TYPE_ADS_TEXT, "no fight"));
-        assertU(adoc(F.ID, "8", F.BIBCODE, "xxxxxxxxxxxx8", F.TYPE_ADS_TEXT, "for peace"));
-        assertU(commit());
-
-
-        BatchHandlerRequestQueue queue = new BatchHandlerRequestQueue();
-        String tmpDir = createTempDir().toAbsolutePath().toString();
-        SolrQueryRequest req = req("jobid", "00000", "#workdir", tmpDir);
-
-        BatchProviderDumpIndex provider = new BatchProviderDumpIndex();
-        provider.run(req, queue);
-        req.close();
-
-        checkFile(tmpDir + "/00000",
-                "{\"id\":1,\"bibcode\":\"xxxxxxxxxxxx1\",\"title\":\"green wall\"}",
-                "{\"id\":5,\"bibcode\":\"xxxxxxxxxxxx5\",\"title\":\"no fight\"}",
-                "{\"id\":6,\"bibcode\":\"xxxxxxxxxxxx6\",\"title\":\"for peace\"}",
-                "{\"id\":7,\"bibcode\":\"xxxxxxxxxxxx7\",\"title\":\"no fight\"}",
-                "{\"id\":8,\"bibcode\":\"xxxxxxxxxxxx8\",\"title\":\"for peace\"}"
-        );
-
-        // request set of fields
-        req = req("jobid", "00000", "#workdir", tmpDir, "fl", "id,bibcode");
-        provider = new BatchProviderDumpIndex();
-        provider.run(req, queue);
-        req.close();
-
-        checkFile(tmpDir + "/00000",
-                "{\"id\":1,\"bibcode\":\"xxxxxxxxxxxx1\"}",
-                "{\"id\":5,\"bibcode\":\"xxxxxxxxxxxx5\"}",
-                "{\"id\":6,\"bibcode\":\"xxxxxxxxxxxx6\"}",
-                "{\"id\":7,\"bibcode\":\"xxxxxxxxxxxx7\"}",
-                "{\"id\":8,\"bibcode\":\"xxxxxxxxxxxx8\"}"
-        );
-
+    @BeforeClass
+    public static void indexExportDocuments() {
+        for (int i = 1; i <= 8; i++) {
+            assertU(
+                    adoc(
+                            "id",
+                            Integer.toString(i),
+                            "bibcode",
+                            "snapshot-" + i,
+                            "title",
+                            "title " + i));
+        }
+        assertU(commit("waitSearcher", "true"));
+        assertU(adoc("id", "9", "bibcode", "snapshot-9", "title", "title 9"));
+        assertU(commit("waitSearcher", "true"));
+        assertU(delI("2"));
+        assertU(commit("waitSearcher", "true"));
     }
 
+    public void testDefaultExportWritesEachLiveDocumentExactlyOnce() throws Exception {
+        var documents = parseDocuments(export(null, null));
+        assertEquals(8, documents.size());
+        assertEquals(
+                Set.of(
+                        "snapshot-1",
+                        "snapshot-3",
+                        "snapshot-4",
+                        "snapshot-5",
+                        "snapshot-6",
+                        "snapshot-7",
+                        "snapshot-8",
+                        "snapshot-9"),
+                documents.stream()
+                        .map(document -> document.get("bibcode"))
+                        .collect(Collectors.toSet()));
+        for (var doc : documents) {
+            assertEquals("title " + doc.get("id"), doc.get("title"));
+        }
+    }
 
+    public void testExplicitMaskExportsOnlySelectedDocumentsAndRequestedFields() throws Exception {
+        var documents =
+                parseDocuments(export(List.of("snapshot-1", "snapshot-9"), "bibcode,title"));
+        assertEquals(2, documents.size());
+        assertEquals(
+                Set.of(
+                        Map.of("bibcode", "snapshot-1", "title", "title 1"),
+                        Map.of("bibcode", "snapshot-9", "title", "title 9")),
+                Set.copyOf(documents));
+    }
+
+    public void testAnExplicitEmptyMaskStillWritesAnEmptyTerminatedExport() throws Exception {
+        String dump = export(List.of(), "bibcode");
+        assertEquals(List.of(), parseDocuments(dump));
+        assertTrue(dump.endsWith("\n"));
+    }
+
+    public void testCallerResponseHeaderIsOmittedOnlyWhenRequested() throws Exception {
+        for (String omitHeader : new String[] {null, "false", "true"}) {
+            try (var request = omitHeader == null ? req() : req("omitHeader", omitHeader)) {
+                var response = new SolrQueryResponse();
+                var header = new SimpleOrderedMap<Object>();
+                header.add("status", 0);
+                response.addResponseHeader(header);
+
+                var output = new StringWriter();
+                new JSONDumper(output, request, response).writeResponse();
+                assertEquals(
+                        "true".equals(omitHeader) ? null : header, response.getResponseHeader());
+                assertEquals(8, parseDocuments(output.toString()).size());
+            }
+        }
+    }
+
+    public void testHeaderOmissionUsesTheRequestOptionsAtWriteTime() throws Exception {
+        try (var request = req("omitHeader", "false")) {
+            var response = new SolrQueryResponse();
+            var header = new SimpleOrderedMap<Object>();
+            header.add("status", 0);
+            response.addResponseHeader(header);
+            var output = new StringWriter();
+            var dumper = new JSONDumper(output, request, response);
+
+            request.setParams(params("omitHeader", "true"));
+            dumper.writeResponse();
+
+            assertNull(response.getResponseHeader());
+            assertEquals(8, parseDocuments(output.toString()).size());
+        }
+    }
+
+    private static String export(List<String> selectedBibcodes, String fields) throws Exception {
+        Path workDir = createTempDir();
+        try (var request =
+                fields == null
+                        ? req("jobid", "dump", "#workdir", workDir.toString())
+                        : req("jobid", "dump", "#workdir", workDir.toString(), "fl", fields)) {
+            var provider = new BatchProviderDumpIndex();
+            if (selectedBibcodes != null) {
+                var searcher = request.getSearcher();
+                var mask = new FixedBitSet(searcher.maxDoc());
+                for (String bibcode : selectedBibcodes) {
+                    int doc = searcher.getFirstMatch(new Term("bibcode", bibcode));
+                    assertTrue(bibcode, doc >= 0);
+                    mask.set(doc);
+                }
+                provider.setDocsToCollect(mask);
+            }
+            provider.run(request, new BatchHandlerRequestQueue());
+        }
+        return Files.readString(workDir.resolve("dump"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> parseDocuments(String dump) throws IOException {
+        // The provider emits comma-separated documents without an outer array.
+        var parser = new JSONParser("[" + dump + "]");
+        parser.setFlags(0);
+        return (List<Map<String, Object>>) new ObjectBuilder(parser).getValStrict();
+    }
 }

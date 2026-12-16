@@ -149,7 +149,7 @@ public class BatchProviderDumpAuthorNames extends BatchProvider {
         return "Collects author names and saves them to disk as synonym file";
     }
 
-    private WriteableSynonymMap createSynonymMap() {
+    final WriteableSynonymMap createSynonymMap() {
 
         return new WriteableExplicitSynonymMap() { // no configuration allowed!
             /*

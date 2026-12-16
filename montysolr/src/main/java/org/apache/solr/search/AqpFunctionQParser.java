@@ -5,7 +5,6 @@ import org.antlr.runtime.CommonToken;
 import org.antlr.runtime.Token;
 import org.apache.lucene.queries.function.FunctionQuery;
 import org.apache.lucene.queries.function.ValueSource;
-import org.apache.lucene.queries.function.valuesource.ConstValueSource;
 import org.apache.lucene.queries.function.valuesource.DoubleConstValueSource;
 import org.apache.lucene.queries.function.valuesource.LiteralValueSource;
 import org.apache.lucene.queries.function.valuesource.QueryValueSource;
@@ -212,12 +211,8 @@ public class AqpFunctionQParser extends FunctionQParser {
 
             if (num instanceof Long) {
                 return new ValueSourceParser.LongConstValueSource(num.longValue());
-            } else if (num instanceof Double) {
-                return new DoubleConstValueSource(num.doubleValue());
-            } else {
-                // shouldn't happen
-                return new ConstValueSource(num.floatValue());
             }
+            return new DoubleConstValueSource(num.doubleValue());
         } catch (NumberFormatException e) {
             return new LiteralValueSource(input);
         }

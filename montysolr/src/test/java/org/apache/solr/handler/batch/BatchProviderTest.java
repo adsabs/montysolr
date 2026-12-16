@@ -5,6 +5,7 @@ import monty.solr.util.SolrTestSetup;
 import org.apache.solr.SolrTestCaseJ4;
 import org.junit.BeforeClass;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 
 public class BatchProviderTest extends SolrTestCaseJ4 {
@@ -36,6 +37,33 @@ public class BatchProviderTest extends SolrTestCaseJ4 {
         assertU(adoc("id", "7", "bibcode", "xxxxxxxxxxxx7", "title", "no fight"));
         assertU(adoc("id", "8", "bibcode", "xxxxxxxxxxxx8", "title", "for peace"));
         assertU(commit());
+    }
+
+    static final class CloseTrackingInput implements AutoCloseable {
+        private BufferedReader source;
+        private boolean closed;
+
+        BufferedReader track(BufferedReader reader) {
+            source = reader;
+            return new BufferedReader(reader) {
+                @Override
+                public void close() throws IOException {
+                    super.close();
+                    closed = true;
+                }
+            };
+        }
+
+        void assertClosed() {
+            assertTrue("the provider did not close its input reader", closed);
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (source != null && !closed) {
+                source.close();
+            }
+        }
     }
 
     protected void checkFile(String file, String... expected) throws IOException {

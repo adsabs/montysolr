@@ -64,7 +64,7 @@ public class NewWordnetSynonymParser extends NewSynonymFilterFactory.SynonymPars
                     synset = Arrays.copyOf(synset, synset.length * 2);
                 }
 
-                synset[synsetSize] = parseSynonym(line, new CharsRefBuilder());
+                synset[synsetSize] = parseSynonym(line);
                 synsetSize++;
                 lastSynSetID = synSetID;
             }
@@ -80,16 +80,13 @@ public class NewWordnetSynonymParser extends NewSynonymFilterFactory.SynonymPars
         }
     }
 
-    private CharsRef parseSynonym(String line, CharsRefBuilder reuse) throws IOException {
-        if (reuse == null) {
-            reuse = new CharsRefBuilder();
-        }
-
+    private CharsRef parseSynonym(String line) throws IOException {
+        var builder = new CharsRefBuilder();
         int start = line.indexOf('\'') + 1;
         int end = line.lastIndexOf('\'');
 
         String text = line.substring(start, end).replace("''", "'");
-        return analyze(text, reuse);
+        return analyze(text, builder);
     }
 
     private void addInternal(CharsRef[] synset, int size) {

@@ -38,10 +38,17 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         SolrTestSetup.initCore(configString, schemaString);
     }
 
+    @Override
+    public void tearDown() throws Exception {
+        try {
+            assertU(delQ("*:*"));
+            assertU(commit("waitSearcher", "true"));
+        } finally {
+            super.tearDown();
+        }
+    }
 
-    public void test() throws Exception {
-
-
+    private void indexDateFixture() throws Exception {
         assertU(addDocs("date", "2012-10-01T00:00:00Z"));
         assertU(addDocs("date", "2012-10-01T00:30:00Z"));
         assertU(addDocs("date", "2012-10-01T00:31:00Z"));
@@ -58,18 +65,29 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertU(addDocs("date", "1976-01-02T00:30:00Z"));
         assertU(addDocs("date", "1976-02-01T00:30:00Z"));
         assertU(addDocs("date", "1976-01-02T00:30:00Z"));
-        assertU(addDocs("date", "1976-12-30T00:30:00Z")); // year 76 had only 30 days in Dec
+        assertU(addDocs("date", "1976-12-30T00:30:00Z"));
         assertU(addDocs("date", "1977-01-01T00:30:00Z"));
-
         assertU(commit());
-        assertQ(req("q", "*:*"), "//*[@numFound='16']");
+    }
 
+    private void indexYearFixture() throws Exception {
         for (int i = 1900; i < 2025; i++) {
             assertU(addDocs("year", Integer.toString(i)));
         }
         assertU(commit());
+    }
 
+    private void indexDateAndYearFixture() throws Exception {
+        indexDateFixture();
+        indexYearFixture();
+    }
 
+    public void testDateFixtureDocumentCount() throws Exception {
+        indexDateFixture();
+        assertQ(req("q", "*:*"), "//*[@numFound='16']");
+    }
+
+    public void testSymbolicDateMathBounds() throws Exception {
         // test the query parser does the right thing
         //setDebug(true);
 
@@ -89,7 +107,9 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "date:\"1972-05-21T17:33:18.772Z\""),
                 "date:[75317598000 TO 75317598000]",
                 null);
+    }
 
+    public void testPartialDateRangeQueryParsing() throws Exception {
         // 2012-01-01T00:00:00 - 2012-02-01T00:00:00 ((excl - in solr 7.x last "1" gets removed before execution
         // (i.e. during query creation)
         assertQueryEquals(req("q", "pubdate:2012-01", "defType", "aqp"),
@@ -122,7 +142,10 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertQueryEquals(req("q", "pubdate:[2012-01-01 TO 2013-01-1]", "defType", "aqp"),
                 "date:[1325377800000 TO 1357084799000]",
                 null);
+    }
 
+    public void testPubdateCalendarDateMatching() throws Exception {
+        indexDateAndYearFixture();
         assertQ(req("q", "pubdate:2012"), "//*[@numFound='5']",
                 "//doc/str[@name='id'][.='0']",
                 "//doc/str[@name='id'][.='1']",
@@ -182,8 +205,10 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='3']",
                 "//doc/str[@name='id'][.='4']"
         );
+    }
 
-
+    public void testPubdateZeroComponentMatching() throws Exception {
+        indexDateAndYearFixture();
         assertQ(req("q", "pubdate:1976"),
                 "//*[@numFound='5']"
         );
@@ -207,7 +232,10 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertQ(req("q", "pubdate:1976-01-04"),
                 "//*[@numFound='0']"
         );
+    }
 
+    public void testDateFieldRangeAndPubdateTextMatching() throws Exception {
+        indexDateAndYearFixture();
         // and using the real date
         // TODO: this should work too: assertQ(req("q", "date:[\"2012-10-01T00:00:00\" TO \"2012-11-01T00:00:00Z\"]", "indent", "true"),
         assertQ(req("q", "date:[\"2012-10-01T00:00:00\" TO \"2012-12-01T00:00:00Z\"]", "indent", "true"),
@@ -233,8 +261,10 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
                         "defType", "aqp", "qf", "title keyword"),
                 "+date:[1356998400000 TO 1388534399999] +title:foo",
                 BooleanQuery.class);
+    }
 
-
+    public void testIndexstampRangeMatching() throws Exception {
+        indexDateAndYearFixture();
         // indexstamp range queries were not properly parsed
         assertQueryEquals(req("q", "indexstamp:[\"2012-10-01T00:00:00.000Z\" TO \"2021-12-01T00:00:00.000Z\"]",
                         "defType", "aqp"),
@@ -244,13 +274,17 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertQ(req("q", "indexstamp:[\"2012-10-01T00:00:00.000\" TO \"2121-12-01T00:00:00.000Z\"]", "indent", "true"),
                 "//*[@numFound='141']"
         );
+    }
 
-
+    public void testPubdateSearchWithTitleTerms() throws Exception {
+        indexDateFixture();
         assertQ(req("q", "pubdate:1976 foo", "qf", "title keyword"),
                 "//*[@numFound='1']"
         );
+    }
 
-
+    public void testYearFieldQueries() throws Exception {
+        indexYearFixture();
         /**
          * year field
          */
@@ -290,7 +324,10 @@ public class TestAdsabsTypeDateString extends MontySolrQueryTestCase {
         assertQ(req("q", "year:1900-"),
                 "//*[@numFound='125']"
         );
+    }
 
+    public void testRelativeDateMathQuery() throws Exception {
+        indexDateFixture();
         /*
          * symbolic date math
          */

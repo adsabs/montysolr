@@ -73,7 +73,7 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
                 lower = input.substring(0, input.length() - 1);
                 upper = "*";
 
-                lower_start = start_point + input.indexOf(lower);
+                lower_start = start_point;
                 lower_end = lower_start + lower.length();
 
                 upper_start = lower_end + 1;
@@ -86,7 +86,7 @@ public class AqpQDATEProcessor extends AqpQProcessorPost {
         } else {
             String[] parts = input.split("-");
             lower = parts[0];
-            lower_start = start_point + input.indexOf(lower);
+            lower_start = start_point;
             lower_end = lower_start + lower.length();
 
             upper = parts[1];

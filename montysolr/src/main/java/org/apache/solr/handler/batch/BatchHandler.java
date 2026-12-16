@@ -538,10 +538,12 @@ public class BatchHandler extends RequestHandlerBase {
      * functionality
      */
     public static File createTempDir(String baseName) {
-        int TEMP_DIR_ATTEMPTS = 10000;
         File baseDir = new File(System.getProperty("java.io.tmpdir"));
-        baseName = baseName + "-" + System.currentTimeMillis() + "-";
+        return createTempDir(baseDir, baseName + "-" + System.currentTimeMillis() + "-");
+    }
 
+    static File createTempDir(File baseDir, String baseName) {
+        int TEMP_DIR_ATTEMPTS = 10000;
         for (int counter = 0; counter < TEMP_DIR_ATTEMPTS; counter++) {
             File tempDir = new File(baseDir, baseName + counter);
             if (tempDir.mkdir()) {

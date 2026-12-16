@@ -1,0 +1,12 @@
+<?xml version="1.0" ?>
+<config>
+  <luceneMatchVersion>${tests.luceneMatchVersion:LUCENE_CURRENT}</luceneMatchVersion>
+  <dataDir>${solr.data.dir:}</dataDir>
+  <schemaFactory class="ClassicIndexSchemaFactory"/>
+  <directoryFactory name="DirectoryFactory" class="solr.ByteBuffersDirectoryFactory"/>
+  <indexConfig>
+    <lockType>${montysolr.locktype:single}</lockType>
+    <mergePolicyFactory class="org.apache.solr.index.NoMergePolicyFactory"/>
+  </indexConfig>
+  <requestHandler name="standard" class="solr.StandardRequestHandler"/>
+</config>

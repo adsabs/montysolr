@@ -5,6 +5,8 @@ import junit.framework.TestCase;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
 
 public class TestAuthorUtils extends TestCase {
 
@@ -42,6 +44,11 @@ public class TestAuthorUtils extends TestCase {
 
     }
 
+    public void testNormalizeAuthorDoesNotAddSurnameCommaAfterWildcard() {
+        assertEquals("Smith", AuthorUtils.normalizeAuthor("Smith*"));
+        assertEquals("Smith", AuthorUtils.normalizeAuthor("Smith?"));
+    }
+
     public void testApostrophesAreSearchFoldsNotWordBoundaries() {
         for (String mark : new String[]{"'", "’", "‘", "ʼ", "ʻ", "＇"}) {
             assertEquals("AHearn, M", AuthorUtils.normalizeAuthor("A" + mark + "Hearn, M"));
@@ -68,6 +75,12 @@ public class TestAuthorUtils extends TestCase {
         assertEquals(expected, AuthorUtils.parseAuthor("Hoover, Herbert C."));
     }
 
+    public void testParseAuthorWithoutNormalizationKeepsNaturalNameOrder() {
+        var name = AuthorUtils.parseAuthor("Grace Hopper", false);
+        assertEquals("Grace", name.get("First"));
+        assertEquals("Hopper", name.get("Last"));
+    }
+
     public void testASCIIFolding() {
 
         assertEquals("zazolc gesla jazn", AuthorUtils.foldToAscii("zażółć gęślą jaźń"));
@@ -75,10 +88,62 @@ public class TestAuthorUtils extends TestCase {
         assertEquals("peissker", AuthorUtils.foldToAscii("peißker"));
     }
 
+    public void testSuffixRuleKeepsAnAlternativeAfterANonProhibitedPrecedingLetter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of("molyev,"), rule.transform("molev,", "ev,"));
+    }
+
+    public void testSuffixRuleRejectsAnAlternativeAfterAProhibitedPrecedingLetter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of(), rule.transform("drev,", "ev,"));
+    }
+
+    public void testConditionalSuffixRuleRequiresMoreThanOnePrefixCharacter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of(), rule.transform("lev,", "ev,"));
+    }
+
     public void testTransliterate() {
         check("MÜLLER, BILL", "MULLER, BILL", "MUELLER, BILL");
         check("GÓMEZ, HECTOR Q", "GOMEZ, HECTOR Q");
         check("guer\u00E7o, r", "guerco, r"); // guerço,
+    }
+
+    public void testRussianNameTransliterationPreservesGivenNameBoundaries() {
+        ArrayList<String> variants = AuthorUtils.getAsciiTransliteratedVariants("krivodubski, v a");
+
+        assertTrue(variants.toString(), variants.contains("krivodubskij, v a"));
+        assertTrue(variants.toString(), variants.contains("krivodubskii, v a"));
+        assertFalse(variants.contains("krivodubskij, va"));
+    }
+
+    public void testRussianShortSuffixTerminalsResolveIndependently() {
+        assertEquals(Set.of("iev,", "yev,", "jev,"), AuthorUtils.transliterateRussianName("ev,"));
+        assertEquals(Set.of("ev,", "yev,", "jev,"), AuthorUtils.transliterateRussianName("iev,"));
+    }
+
+    public void testRussianAlternativesRequireAnAllowedPrecedingLetter() {
+        assertEquals(Set.of("ariia,", "ariya,"), AuthorUtils.transliterateRussianName("aria,"));
+        assertEquals(Set.of(), AuthorUtils.transliterateRussianName("amia,"));
+    }
+
+    public void testRussianSuffixGuardLeavesSingleLetterStemsUnexpanded() {
+        assertEquals(Set.of(), AuthorUtils.transliterateRussianName("Bia, Lee"));
+        assertEquals(
+                Set.of("briia, lee", "briya, lee"),
+                AuthorUtils.transliterateRussianName("Bria, Lee"));
+    }
+
+    public void testRussianAlternativesDoNotEmitASpacingOnlyVariant() {
+        assertEquals(
+                Set.of("iev, lee", "yev, lee", "jev, lee"),
+                AuthorUtils.transliterateRussianName("Ev,Lee"));
+    }
+
+    public void testRussianSuffixResolutionNormalizesInputBeforeTransliteration() {
+        assertEquals(
+                Set.of("anaiev, z", "anayev, z", "anajev, z"),
+                Set.copyOf(AuthorUtils.getAsciiTransliteratedVariants("ANAEV, Z")));
     }
 
     public void testRussian() {

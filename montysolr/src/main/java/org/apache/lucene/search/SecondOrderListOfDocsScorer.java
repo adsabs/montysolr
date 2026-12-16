@@ -15,7 +15,7 @@ public class SecondOrderListOfDocsScorer extends Scorer {
 
     public SecondOrderListOfDocsScorer(Weight weight, List<CollectorDoc> hits, int docBase, float scoreBoost) throws IOException {
         super(weight);
-        if (hits.size() > 0) {
+        if (hasHits(hits)) {
             this.hits = hits;
             iterator = hits.iterator();
         }
@@ -23,6 +23,9 @@ public class SecondOrderListOfDocsScorer extends Scorer {
         this.scoreBoost = scoreBoost;
     }
 
+    static boolean hasHits(List<CollectorDoc> hits) {
+        return hits.size() > 0;
+    }
 
     @Override
     public int docID() {
@@ -38,8 +41,7 @@ public class SecondOrderListOfDocsScorer extends Scorer {
 
     @Override
     public DocIdSetIterator iterator() {
-        if (hits.size() == 0)
-            return null;
+        if (!hasHits(hits)) return null;
 
         return new DocIdSetIterator() {
             final boolean initialized = false;

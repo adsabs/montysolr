@@ -69,6 +69,16 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
     /** Marks phrases from exact analysis whose term positions must survive a slop rewrite. */
     public static final String EXACT_GRAPH_PATH = "exact_graph_path";
 
+    private final String groupDefaultOperator;
+
+    public AqpPostAnalysisProcessor() {
+        this("and");
+    }
+
+    AqpPostAnalysisProcessor(String groupDefaultOperator) {
+        this.groupDefaultOperator = groupDefaultOperator;
+    }
+
     @Override
     protected QueryNode postProcessNode(QueryNode node) throws QueryNodeException {
         if (node instanceof SlopQueryNode) {
@@ -125,7 +135,7 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
 
             AqpRequestParams req = getRequest();
             SolrParams params = req.getParams();
-            final String unfieldedDefaultOperator = "and";
+            final String unfieldedDefaultOperator = groupDefaultOperator;
             if (params != null) {
                 params.get(AqpAdsabsQueryParser.AQP_UNFIELDED_OPERATOR_PARAM, "or").toLowerCase();
             }
@@ -708,9 +718,6 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
         Set<String> seenRawSequences = new HashSet<>();
         List<List<List<QueryNode>>> distinctRawSequences = new ArrayList<>();
         for (List<List<QueryNode>> rawSequence : rawSequences) {
-            if (rawSequence.isEmpty()) {
-                continue;
-            }
             if (!seenRawSequences.add(sequenceSignature(rawSequence))) {
                 continue;
             }
@@ -796,7 +803,7 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
         return String.join("\u001e", positions);
     }
 
-    private String pathSignature(List<List<QueryNode>> path) {
+    final String pathSignature(List<List<QueryNode>> path) {
         List<String> elements = new ArrayList<>(path.size());
         for (List<QueryNode> element : path) {
             List<String> signatures = new ArrayList<>(element.size());
@@ -1292,7 +1299,7 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
             //}
         }
 
-        private int[] measurePaths(List<List<Integer>> paths) {
+        final int[] measurePaths(List<List<Integer>> paths) {
             int[] measuredPaths = new int[paths.size()];
             int j = 0;
             for (List<Integer> path : paths) {

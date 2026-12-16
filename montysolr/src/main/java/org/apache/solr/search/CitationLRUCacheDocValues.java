@@ -28,8 +28,6 @@ import org.apache.solr.common.util.NamedList;
 import org.apache.solr.common.util.SimpleOrderedMap;
 import org.apache.solr.metrics.SolrMetricsContext;
 import org.apache.solr.schema.*;
-import org.apache.solr.uninverting.UninvertingReader;
-import org.apache.solr.uninverting.UninvertingReader.Type;
 import org.apache.solr.util.IOFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -179,16 +177,19 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
     public V get(K key) {
         synchronized (relationships) {
             V val = relationships.get(key);
-            if (getState() == State.LIVE) {
-                // only increment lookups and hits if we are live.
-                lookups++;
-                stats.lookups.incrementAndGet();
-                if (val != null) {
-                    hits++;
-                    stats.hits.incrementAndGet();
-                }
-            }
+            recordLookup(val != null);
             return val;
+        }
+    }
+
+    private void recordLookup(boolean hit) {
+        if (getState() == State.LIVE) {
+            lookups++;
+            stats.lookups.incrementAndGet();
+            if (hit) {
+                hits++;
+                stats.hits.incrementAndGet();
+            }
         }
     }
 
@@ -228,16 +229,7 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
 
             RelationshipLinkedHashMap<K, V> relMap = relationships;
             int[] values = relMap.getCitations((Integer) val);
-
-            if (getState() == State.LIVE) {
-                // only increment lookups and hits if we are live.
-                lookups++;
-                stats.lookups.incrementAndGet();
-                if (values != null) {
-                    hits++;
-                    stats.hits.incrementAndGet();
-                }
-            }
+            recordLookup(values != null);
             return values;
         }
     }
@@ -250,16 +242,7 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
         synchronized (relationships) {
             RelationshipLinkedHashMap<K, V> relMap = relationships;
             int[] val = relMap.getCitations(docid);
-
-            if (getState() == State.LIVE) {
-                // only increment lookups and hits if we are live.
-                lookups++;
-                stats.lookups.incrementAndGet();
-                if (val != null) {
-                    hits++;
-                    stats.hits.incrementAndGet();
-                }
-            }
+            recordLookup(val != null);
             return val;
         }
     }
@@ -272,16 +255,7 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
 
             RelationshipLinkedHashMap<K, V> relMap = relationships;
             int[] values = relMap.getReferences((Integer) val);
-
-            if (getState() == State.LIVE) {
-                // only increment lookups and hits if we are live.
-                lookups++;
-                stats.lookups.incrementAndGet();
-                if (values != null) {
-                    hits++;
-                    stats.hits.incrementAndGet();
-                }
-            }
+            recordLookup(values != null);
             return values;
         }
     }
@@ -294,16 +268,7 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
         synchronized (relationships) {
             RelationshipLinkedHashMap<K, V> relMap = relationships;
             int[] val = relMap.getReferences(docid);
-
-            if (getState() == State.LIVE) {
-                // only increment lookups and hits if we are live.
-                lookups++;
-                stats.lookups.incrementAndGet();
-                if (val != null) {
-                    hits++;
-                    stats.hits.incrementAndGet();
-                }
-            }
+            recordLookup(val != null);
             return val;
         }
     }
@@ -476,12 +441,9 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
             // correct in the new cache.
             for (int i = 0; i < keys.length; i++) {
                 try {
-                    boolean continueRegen = true;
-                    if (isModified(liveDocs, keys[i], vals[i])) {
-                        toRefresh.set((Integer) keys[i]);
-                    } else {
-                        continueRegen = regenerator.regenerateItem(searcher, this, old, (K)keys[i], (V)vals[i]);
-                    }
+                    boolean continueRegen =
+                            regenerator.regenerateItem(
+                                    searcher, this, old, (K) keys[i], (V) vals[i]);
                     if (!continueRegen) break;
                 } catch (Throwable e) {
                     SolrException.log(log, "Error during auto-warming of key:" + keys[i], e);
@@ -517,26 +479,6 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
             out.add(fName);
         }
         return out;
-    }
-
-    /*
-     * Checks whether the cache needs to be rebuilt for this
-     * document, eg. if the key points to a deleted document
-     * or if one of the values point at a deleted document
-     */
-    private boolean isModified(Bits liveDocs, Object cacheKey, Object cacheValue) {
-  	/*
-  	if (!liveDocs.get((Integer) get((K)cacheKey))) { // doc is deleted
-      return true;
-    }
-    
-    for (Integer luceneId: (Integer[]) cacheValue) {
-      if (!liveDocs.get(luceneId) || luceneId == -1) { // some of the linked docs was deleted or unrecognized
-        return true;
-      }
-    }
-    */
-        return false;
     }
 
     @Override
@@ -621,32 +563,12 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
                     continue;
                 }
 
-                SchemaField fSchema = schema.getField(field);
+                schema.getField(field);
                 DocValuesType fType = fi.getDocValuesType();
-                Map<String, Type> mapping = new HashMap<String, Type>();
-                final LeafReader unReader;
-
                 if (fType.equals(DocValuesType.NONE)) {
-                    Class<? extends DocValuesType> c = fType.getClass();
-                    if (c.isAssignableFrom(TextField.class) || c.isAssignableFrom(StrField.class)) {
-                        if (fSchema.multiValued()) {
-                            mapping.put(field, Type.SORTED);
-                        } else {
-                            mapping.put(field, Type.BINARY);
-                        }
-                    } else if (c.isAssignableFrom(TrieIntField.class)) {
-                        if (fSchema.multiValued()) {
-                            mapping.put(field, Type.SORTED_SET_INTEGER);
-                        } else {
-                            mapping.put(field, Type.INTEGER_POINT);
-                        }
-                    } else {
-                        continue;
-                    }
-                    unReader = UninvertingReader.wrap(lr, mapping::get);
-                } else {
-                    unReader = lr;
+                    continue;
                 }
+                final LeafReader unReader = lr;
 
                 switch (fType) {
                     case NUMERIC:
@@ -775,7 +697,8 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
 
     @Override
     public int hashCode() {
-        return referenceFields.hashCode() ^ identifierFields.hashCode() ^ sourceReaderHashCode;
+        return CitationCacheKey.from(
+                referenceFields.hashCode(), identifierFields.hashCode(), sourceReaderHashCode);
     }
 
     public String identifierString() {
@@ -819,7 +742,8 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
         }
 
         public void add(int elem) {
-            if (size == elements.length) ensureCapacity(size + 1);
+            if (size == elements.length)
+                ensureCapacity(CitationEdgeCapacity.next(size, elements.length));
             elements[size++] = elem;
         }
 
@@ -838,8 +762,7 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
             return size;
         }
 
-        private void ensureCapacity(int minCapacity) {
-            int newCapacity = Math.max(minCapacity, (elements.length * 3) / 2 + 1);
+        private void ensureCapacity(int newCapacity) {
             int[] newElements = new int[newCapacity];
             System.arraycopy(elements, 0, newElements, 0, size);
             elements = newElements;
@@ -852,24 +775,6 @@ public class CitationLRUCacheDocValues<K, V> extends SolrCacheBase implements Ci
 
         public String toString() {
             return Arrays.toString(elements);
-        }
-
-        /**
-         * returns the first few positions (without offsets); debug only
-         */
-        @SuppressWarnings("unused")
-        public String toString(int stride) {
-            int s = size() / stride;
-            int len = Math.min(10, s); // avoid printing huge lists
-            StringBuilder buf = new StringBuilder(4 * len);
-            buf.append("[");
-            for (int i = 0; i < len; i++) {
-                buf.append(get(i * stride));
-                if (i < len - 1) buf.append(", ");
-            }
-            if (len != s) buf.append(", ..."); // and some more...
-            buf.append("]");
-            return buf.toString();
         }
     }
 

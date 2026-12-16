@@ -202,8 +202,6 @@ public class AqpAdsabsFieldNodePreAnalysisProcessor extends AqpQueryNodeProcesso
         String normalizedDate = source.getAttribute(CharTermAttribute.class).toString();
         try {
             dateWithoutOffset = targetDateField.parse(normalizedDate);
-            dmp.setNow(dateWithoutOffset);
-
         } catch (ParseException e) {
             throw new QueryNodeException(new MessageImpl(e.getMessage()));
         }
@@ -212,32 +210,46 @@ public class AqpAdsabsFieldNodePreAnalysisProcessor extends AqpQueryNodeProcesso
         // to change the field and value
         if (node.getParent() instanceof TermRangeQueryNode) {
             fieldNode.setField(targetDateField.fieldname);
-            if (node.getParent().getChildren().get(0) == fieldNode) { // lower bound
-                if (dateGuessed) {
-                    if (fieldNode.getBegin() > 0) { // user typed '*'
-                        fieldNode.setValue(moveDate(targetDateField, value, dateWithoutOffset, "/YEAR-1000YEAR+1SECOND",
-                                "/MONTH-1000YEAR+1SECOND", "/DAY-1000YEAR+1SECOND"));
-                    } else {
-                        fieldNode.setValue(moveDate(targetDateField, value, dateWithoutOffset, "/YEAR-1YEAR+1SECOND",
-                                "/MONTH-1MONTH+1SECOND", "/DAY-1DAY+1SECOND"));
-                    }
+            if (node.getParent().getChildren().get(0) == fieldNode) {
+                if (dateGuessed && fieldNode.getBegin() > 0) {
+                    fieldNode.setValue(
+                            moveDate(
+                                    targetDateField,
+                                    value,
+                                    dateWithoutOffset,
+                                    "/YEAR-1000YEAR+1SECOND",
+                                    "/MONTH-1000YEAR+1SECOND",
+                                    "/DAY-1000YEAR+1SECOND"));
+                } else if (dateGuessed) {
+                    fieldNode.setValue(
+                            moveDate(
+                                    targetDateField,
+                                    value,
+                                    dateWithoutOffset,
+                                    "/YEAR-1YEAR+1SECOND",
+                                    "/MONTH-1MONTH+1SECOND",
+                                    "/DAY-1DAY+1SECOND"));
                 } else {
                     fieldNode.setValue(moveDate(targetDateField, normalizedDate, dateWithoutOffset, "", "", "+0SECOND"));
                 }
-            } else { // upper bound
-                if (dateGuessed) {
-                    if (fieldNode.getBegin() > 0) { // user typed '*'
-                        fieldNode.setValue(moveDate(targetDateField, value, dateWithoutOffset, "/YEAR+1000YEAR-1SECOND",
-                                "/MONTH+1000YEAR-1SECOND", "/DAY+1000YEAR-1SECOND"));
-                    } else {
-                        fieldNode.setValue(moveDate(targetDateField, value, dateWithoutOffset, "/YEAR+1YEAR-1SECOND",
-                                "/MONTH+1MONTH-1SECOND", "/DAY+1DAY-1SECOND"));
-                    }
-                } else {
-                    fieldNode.setValue(moveDate(targetDateField, value, dateWithoutOffset, "/YEAR+1YEAR-1SECOND",
-                            "/MONTH+1MONTH-1SECOND", "/DAY+1DAY-1SECOND"));
-                }
-
+            } else if (dateGuessed && fieldNode.getBegin() > 0) {
+                fieldNode.setValue(
+                        moveDate(
+                                targetDateField,
+                                value,
+                                dateWithoutOffset,
+                                "/YEAR+1000YEAR-1SECOND",
+                                "/MONTH+1000YEAR-1SECOND",
+                                "/DAY+1000YEAR-1SECOND"));
+            } else {
+                fieldNode.setValue(
+                        moveDate(
+                                targetDateField,
+                                value,
+                                dateWithoutOffset,
+                                "/YEAR+1YEAR-1SECOND",
+                                "/MONTH+1MONTH-1SECOND",
+                                "/DAY+1DAY-1SECOND"));
             }
 
             return new AqpNonAnalyzedQueryNode(fieldNode);

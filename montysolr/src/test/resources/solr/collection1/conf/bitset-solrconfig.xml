@@ -9,17 +9,19 @@
     <lockType>${montysolr.locktype:single}</lockType>
   </indexConfig>
   <requestHandler name="standard" class="solr.BigQuerySearchHandler"></requestHandler>
+  <requestHandler name="/bitset-defaults" class="solr.BigQuerySearchHandler" useParams="bitsetDefaults"/>
   
 
   <queryParser name="bitset" class="solr.search.BitSetQParserPlugin">
     <lst name="defaults">
-      <str name="cache-mapping">id:test-cache,bibcode:test-cache</str>
+      <str name="cache-mapping">id:test-cache,bibcode:test-cache,cachedRecid:test-cache</str>
     </lst>
   </queryParser>
   
   
   
   <query>
+    <filterCache class="solr.CaffeineCache" size="16" initialSize="4" autowarmCount="0"/>
     <cache name="test-cache"
               class="solr.CitationLRUCache"
               size="1024"

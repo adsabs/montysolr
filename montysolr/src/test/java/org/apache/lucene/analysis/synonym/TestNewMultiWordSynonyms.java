@@ -187,6 +187,28 @@ public class TestNewMultiWordSynonyms extends BaseTokenStreamTestCase {
 
     }
 
+    public void testBestEffortLowercaseCanKeepTheOriginalForADirectionalSingleTokenRule()
+            throws IOException {
+        for (boolean includeOriginal : new boolean[] {false, true}) {
+            var args = new HashMap<String, String>();
+            args.put("synonyms", "synonyms.txt");
+            args.put(
+                    "builderFactory",
+                    NewSynonymFilterFactory.BestEffortSearchLowercase.class.getName());
+            args.put("inclOrig", Boolean.toString(includeOriginal));
+            var factory = new NewSynonymFilterFactory(args);
+            factory.inform(new StringMockResourceLoader("Nebula => starfield\n"));
+
+            var stream = factory.create(whitespaceMockTokenizer(new StringReader("nebula")));
+            if (includeOriginal) {
+                assertTokenStreamContents(
+                        stream, new String[] {"nebula", "starfield"}, new int[] {1, 0});
+            } else {
+                assertTokenStreamContents(stream, new String[] {"starfield"}, new int[] {1});
+            }
+        }
+    }
+
     public void testMultiWordSynonymsReplaceNullsInclOrig() throws IOException {
 
         Map<String, String> args = new HashMap<String, String>();

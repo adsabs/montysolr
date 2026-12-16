@@ -596,32 +596,10 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
                 endDateExpected.getTime(), DateTools.Resolution.HOUR);
     }
 
-    public void testEscaped() throws Exception {
+    public void testEscapedFieldNamesAndTerms() throws Exception {
         Analyzer a = new WhitespaceAnalyzer();
-
-        /*
-         * assertQueryEquals("\\[brackets", a, "\\[brackets");
-         * assertQueryEquals("\\[brackets", null, "brackets");
-         * assertQueryEquals("\\\\", a, "\\\\"); assertQueryEquals("\\+blah", a,
-         * "\\+blah"); assertQueryEquals("\\(blah", a, "\\(blah");
-         *
-         * assertQueryEquals("\\-blah", a, "\\-blah"); assertQueryEquals("\\!blah",
-         * a, "\\!blah"); assertQueryEquals("\\{blah", a, "\\{blah");
-         * assertQueryEquals("\\}blah", a, "\\}blah"); assertQueryEquals("\\:blah",
-         * a, "\\:blah"); assertQueryEquals("\\^blah", a, "\\^blah");
-         * assertQueryEquals("\\[blah", a, "\\[blah"); assertQueryEquals("\\]blah",
-         * a, "\\]blah"); assertQueryEquals("\\\"blah", a, "\\\"blah");
-         * assertQueryEquals("\\(blah", a, "\\(blah"); assertQueryEquals("\\)blah",
-         * a, "\\)blah"); assertQueryEquals("\\~blah", a, "\\~blah");
-         * assertQueryEquals("\\*blah", a, "\\*blah"); assertQueryEquals("\\?blah",
-         * a, "\\?blah"); //assertQueryEquals("foo \\&\\& bar", a,
-         * "foo \\&\\& bar"); //assertQueryEquals("foo \\|| bar", a,
-         * "foo \\|| bar"); //assertQueryEquals("foo \\AND bar", a,
-         * "foo \\AND bar");
-         */
-
         assertQueryEquals("\\*", a, "*");
-
+        assertQueryEquals("\\\\", a, "\\");
         assertQueryEquals("\\a", a, "a");
 
         assertQueryEquals("a\\-b:c", a, "a-b:c");
@@ -633,7 +611,10 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
         assertQueryEquals("a:b\\+c", a, "a:b+c");
         assertQueryEquals("a:b\\:c", a, "a:b:c");
         assertQueryEquals("a:b\\\\c", a, "a:b\\c");
+    }
 
+    public void testEscapedPunctuationInWildcardQueries() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         assertQueryEquals("a:b\\-c*", a, "a:b-c*");
         assertQueryEquals("a:b\\+c*", a, "a:b+c*");
         assertQueryEquals("a:b\\:c*", a, "a:b:c*");
@@ -645,13 +626,18 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
         assertQueryEquals("a:b\\:?c", a, "a:b:?c");
 
         assertQueryEquals("a:b\\\\?c", a, "a:b\\?c");
+    }
 
+    public void testEscapedPunctuationInFuzzyQueries() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         assertQueryEquals("a:b\\-c~", a, "a:b-c~1");
         assertQueryEquals("a:b\\+c~", a, "a:b+c~1");
         assertQueryEquals("a:b\\:c~", a, "a:b:c~1");
         assertQueryEquals("a:b\\\\c~", a, "a:b\\c~1");
+    }
 
-        // TODO: implement Range queries on QueryParser
+    public void testEscapedRangeEndpoints() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         assertQueryEquals("[ a\\- TO a\\+ ]", null, "[a- TO a+]");
         assertQueryEquals("[ a\\: TO a\\~ ]", null, "[a: TO a~]");
         assertQueryEquals("[ a\\\\ TO a\\* ]", null, "[a\\ TO a*]");
@@ -659,7 +645,10 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
         assertQueryEquals(
                 "[\"c\\:\\\\temp\\\\\\~foo0.txt\" TO \"c\\:\\\\temp\\\\\\~foo9.txt\"]",
                 a, "[c:\\temp\\~foo0.txt TO c:\\temp\\~foo9.txt]");
+    }
 
+    public void testNestedEscapesAndQuotedPhrases() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         assertQueryEquals("a\\\\\\+b", a, "a\\+b");
 
         assertQueryEquals("a \\\"b c\\\" d", a, "a \"b c\" d");
@@ -667,11 +656,15 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
         assertQueryEquals("\"a \\+b c d\"", a, "\"a +b c d\"");
 
         assertQueryEquals("c\\:\\\\temp\\\\\\~foo.txt", a, "c:\\temp\\~foo.txt");
+    }
 
-        assertQueryNodeException("XY\\"); // there must be a character after the
-        // escape char
+    public void testDanglingBackslashIsRejected() throws Exception {
+        assertQueryNodeException("XY\\");
+        assertQueryNodeException("\\");
+    }
 
-        // test unicode escaping
+    public void testUnicodeEscapes() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         assertQueryEquals("a\\u0062c", a, "abc");
         assertQueryEquals("XY\\u005a", a, "XYZ");
         assertQueryEquals("XY\\u005A", a, "XYZ");
@@ -682,18 +675,19 @@ public class TestAqpSLGStandardTest extends AqpTestAbstractCase {
         assertQueryNodeException("XY\\u005"); // test incomplete escaped unicode
         // sequence
 
+    }
+
+    public void testEscapedBackslashesDoNotHideClosingParentheses() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         // Tests bug LUCENE-800
         assertQueryEquals("(item:\\\\ item:ABCD\\\\)", a, "item:\\ item:ABCD\\");
         assertQueryNodeException("(item:\\\\ item:ABCD\\\\))"); // unmatched closing
         assertQueryNodeException("(item:\\\\ item:ABCD\\\\)))"); // unmatched closing
         assertQueryNodeException("(item:\\\\ item:ABCD\\\\) foo)"); // unmatched closing
+    }
 
-        // paranthesis
-        assertQueryEquals("\\*", a, "*");
-        assertQueryEquals("\\\\", a, "\\"); // escaped backslash
-
-        assertQueryNodeException("\\"); // a backslash must always be escaped
-
+    public void testTrailingEscapedBackslashInBooleanPhrase() throws Exception {
+        Analyzer a = new WhitespaceAnalyzer();
         // LUCENE-1189
         // the original result was set to be:
         // assertQueryEquals("(\"a\\\\\") or (\"b\")", a, "a\\ or b");
