@@ -1,0 +1,59 @@
+name: PR tests
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Unit tests
+        id: unit
+        run: ./gradlew --no-daemon --console=plain :montysolr:test
+      - name: PIT scope tests
+        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        run: python3 -m unittest discover -s montysolr/src/test/pit
+      - name: PIT on changed Java lines
+        shell: bash
+        run: |
+          state=build/pit-pr
+          runner=montysolr/src/test/pit/run.py
+          # HEAD is GitHub's test merge; its first parent is the base used for that merge.
+          python3 "$runner" --state "$state" pr --base HEAD^1 --threads 2 --seconds 1800 \
+            --exclude-test org.adsabs.Test10kTestSuite
+          {
+            printf '### Changed-line PIT\n\n'
+            if [[ -f "$state/plan.json" ]]; then
+              printf '```text\n'
+              python3 "$runner" --state "$state" status
+              printf '```\n'
+            else
+              printf 'Skipped: no added or modified production Java lines to mutate.\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pr-test-reports
+          path: |
+            montysolr/build/test-results/test/TEST-*.xml
+            build/pit-pr/plan.json
+            build/pit-pr/completed/
+            build/pit-pr/attempts/*/pit.log
+          if-no-files-found: ignore
