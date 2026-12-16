@@ -111,21 +111,27 @@ public class BitSetQParserPlugin extends QParserPlugin {
                     // we also allow passing of data inside normal parametes (useful for testing)
                     data = localParams.get(QueryParsing.V);
                     if (data != null && data.length() > 0) {
-                        if (data.length() > maxAllowedGetSize) { // solr loaded it anyway, but at least we are educating people ;)
-                            throw new SolrException(ErrorCode.FORBIDDEN, "The data you sent is too big for GET requests. Use data streams instead");
+                        if (data.length()
+                                > maxAllowedGetSize) { // solr loaded it anyway, but at least we are
+                            // educating people ;)
+                            throw new SolrException(
+                                    ErrorCode.FORBIDDEN,
+                                    "The data you sent is too big for GET requests. Use data streams instead");
                         }
 
                         StringStream cs = new ContentStreamBase.StringStream(data);
-                        cs.setContentType("big-query/" + localParams.get("type", "bitset")
-                                + "-" + localParams.get("encoding", "none")
-                                + "; compression:" + localParams.get("compression", "none")
-                        );
+                        cs.setContentType(
+                                "big-query/"
+                                        + localParams.get("type", "bitset")
+                                        + "-"
+                                        + localParams.get("encoding", "none")
+                                        + "; compression:"
+                                        + localParams.get("compression", "none"));
                         DataProcessor streamProcessor = getStreamProcessor(cs);
 
                         if (streamProcessor != null) {
                             processors.add(streamProcessor);
                         }
-
                     }
 
                     if (processors.size() == 0) {
@@ -134,8 +140,12 @@ public class BitSetQParserPlugin extends QParserPlugin {
 
                     String[] operator = localParams.get("operator", "and").split(",");
                     if (operator.length > 1 && operator.length != processors.size() - 1) {
-                        throw new SolrException(ErrorCode.BAD_REQUEST,
-                                "There is " + processors.size() + " data streams, but inconsistent number of operators: " + localParams.get("operator", "and"));
+                        throw new SolrException(
+                                ErrorCode.BAD_REQUEST,
+                                "There is "
+                                        + processors.size()
+                                        + " data streams, but inconsistent number of operators: "
+                                        + localParams.get("operator", "and"));
                     }
 
                     FixedBitSet topBits = null;
@@ -150,7 +160,6 @@ public class BitSetQParserPlugin extends QParserPlugin {
                             }
                             continue;
                         }
-
 
                         if (topBits == null) {
                             topBits = bits;
@@ -167,7 +176,8 @@ public class BitSetQParserPlugin extends QParserPlugin {
                         } else if (op.equals("xor")) {
                             topBits.xor(bits);
                         } else {
-                            throw new SolrException(ErrorCode.BAD_REQUEST, "Unknown bitset operator: " + op);
+                            throw new SolrException(
+                                    ErrorCode.BAD_REQUEST, "Unknown bitset operator: " + op);
                         }
 
                         if (operator.length > 0) {
@@ -175,21 +185,18 @@ public class BitSetQParserPlugin extends QParserPlugin {
                         }
                     }
 
-
-                    if (topBits.cardinality() < 1)
-                        return new MatchNoDocsQuery();
+                    if (topBits.cardinality() < 1) return new MatchNoDocsQuery();
 
                     BitSetQuery q = new BitSetQuery(topBits);
 
                     if (localParams.get("uniqueId", null) != null) {
-                        q.setUUID(UUID.randomUUID().toString());
+                        q.setUUID(newRequestCacheId());
                     }
 
                     return q;
                 } catch (Exception e) {
                     throw new SolrException(ErrorCode.SERVER_ERROR, e);
                 }
-
             }
 
             private DataProcessor getStreamProcessor(ContentStream cs) throws Exception {
@@ -210,122 +217,155 @@ public class BitSetQParserPlugin extends QParserPlugin {
                     return p;
                 } else if (ct.contains("big-query/bitset")) {
 
-                    DataProcessor p = new DataProcessor(req) {
-                        @Override
-                        public FixedBitSet getBits() {
-                            // we must harvest lucene docids
-                            LeafReader reader = req.getSearcher().getSlowAtomicReader();
-                            byte[] data;
+                    DataProcessor p =
+                            new DataProcessor(req) {
+                                @Override
+                                public FixedBitSet getBits() {
+                                    // we must harvest lucene docids
+                                    LeafReader reader = req.getSearcher().getSlowAtomicReader();
+                                    byte[] data;
 
-                            try {
-                                data = readBase64String(localParams.get(QueryParsing.V),
-                                        localParams.get("compression", "none"));
-                            } catch (IOException e1) {
-                                throw new SolrException(ErrorCode.BAD_REQUEST, e1);
-                            }
-
-                            FixedBitSet bits = fromByteArray(data,
-                                    localParams.getBool("little_endian", false)
-                                            ? LITTLE_ENDIAN_BIT_MASK : BIG_ENDIAN_BIT_MASK);
-
-                            // now, the bitset can contain lucene docids or it can be
-                            // set of integer values that need translation into lucene
-                            // docids; this depends on presence/absence of 'field' param
-
-                            if (localParams.get("field", null) == null)
-                                return bits;
-
-
-                            String fieldName = localParams.get("field");
-                            SchemaField field = req.getSchema().getField(fieldName);
-
-                            if (field.multiValued()) {
-                                throw new SolrException(ErrorCode.BAD_REQUEST, "I am sorry, you can't use bitset with multi-valued fields");
-                            }
-
-                            if (allowedFields.size() > 0 && !allowedFields.contains(fieldName)) {
-                                throw new SolrException(ErrorCode.BAD_REQUEST, "I am sorry, you can't search against field " + fieldName + " (reason: field forbidden#!@#!)");
-                            }
-
-
-                            FieldType ftype = field.getType();
-                            Class<? extends FieldType> c = ftype.getClass();
-                            boolean fieldIsInt = true;
-                            if (c.isAssignableFrom(TextField.class) || c.isAssignableFrom(StrField.class)) {
-                                fieldIsInt = false;
-                            } else if (c.isAssignableFrom(TrieIntField.class)) {
-                                //pass
-                            } else {
-                                throw new SolrException(ErrorCode.BAD_REQUEST, "You make me sad - this field: " + fieldName + " is not indexed as integer :(");
-                            }
-
-                            FixedBitSet translatedBitSet = new FixedBitSet(reader.maxDoc());
-
-
-                            SolrCacheWrapper<CitationCache<Object, Integer>> cacheWrapper = super.getCache(fieldName);
-                            if (cacheWrapper != null) { // we are lucky and we have a cache that can translate values for us
-                                for (int i = bits.nextSetBit(0); i >= 0 && i < DocIdSetIterator.NO_MORE_DOCS; i = bits.nextSetBit(i + 1)) {
-                                    if (fieldIsInt) {
-                                        int v = cacheWrapper.getLuceneDocId(0, i);
-                                        if (v == -1)
-                                            continue;
-                                        translatedBitSet.set(v);
-                                    } else {
-                                        int v = cacheWrapper.getLuceneDocId(0, Integer.toString(i));
-                                        if (v == -1)
-                                            continue;
-                                        translatedBitSet.set(v);
+                                    try {
+                                        data =
+                                                readBase64String(
+                                                        localParams.get(QueryParsing.V),
+                                                        localParams.get("compression", "none"));
+                                    } catch (IOException e1) {
+                                        throw new SolrException(ErrorCode.BAD_REQUEST, e1);
                                     }
-                                }
-                                bits = translatedBitSet;
-                            } else {
 
-                                if (!fieldIsInt || !field.isUninvertible()) {
-                                    throw new SolrException(ErrorCode.BAD_REQUEST, "You make me sad - this field: " + fieldName + " is not indexed as integer :(");
-                                }
+                                    FixedBitSet bits =
+                                            fromByteArray(
+                                                    data,
+                                                    localParams.getBool("little_endian", false)
+                                                            ? LITTLE_ENDIAN_BIT_MASK
+                                                            : BIG_ENDIAN_BIT_MASK);
 
-                                LeafReader irReader = UninvertingReader.wrap(reader,
-                                        Collections.singletonMap(fieldName, UninvertingReader.Type.INTEGER_POINT)::get);
+                                    // now, the bitset can contain lucene docids or it can be
+                                    // set of integer values that need translation into lucene
+                                    // docids; this depends on presence/absence of 'field' param
 
-                                NumericDocValues cache;
-                                try {
-                                    cache = irReader.getNumericDocValues(fieldName);
-                                } catch (IOException e) {
-                                    return translatedBitSet;
-                                }
+                                    if (localParams.get("field", null) == null) return bits;
 
+                                    String fieldName = localParams.get("field");
+                                    SchemaField field = req.getSchema().getField(fieldName);
 
-                                // suckers, we have to translate whateve integer value into a lucene docid
-                                log.warn("We are translating values for a field without a cache: {}. Terrible, terrible idea!", fieldName);
+                                    if (field.multiValued()) {
+                                        throw new SolrException(
+                                                ErrorCode.BAD_REQUEST,
+                                                "I am sorry, you can't use bitset with multi-valued fields");
+                                    }
 
-                                int docid = 0; // lucene docid
+                                    if (allowedFields.size() > 0
+                                            && !allowedFields.contains(fieldName)) {
+                                        throw new SolrException(
+                                                ErrorCode.BAD_REQUEST,
+                                                "I am sorry, you can't search against field "
+                                                        + fieldName
+                                                        + " (reason: field forbidden#!@#!)");
+                                    }
 
-                                // TODO:rca - verify the cache has been moved to the iterator's position
-                                DocIdSetIterator iterator = DocIdSetIterator.all(reader.maxDoc());
-                                try {
-                                    while (iterator.nextDoc() != DocIdSetIterator.NO_MORE_DOCS) {
-                                        if (cache.advanceExact(iterator.docID())) {
-                                            int docValue = (int) cache.longValue();
-                                            if (docValue < bits.length() && docValue > 0 && bits.get(docValue)) {
-                                                translatedBitSet.set(iterator.docID());
+                                    FieldType ftype = field.getType();
+                                    Class<? extends FieldType> c = ftype.getClass();
+                                    boolean fieldIsInt = true;
+                                    if (c.isAssignableFrom(TextField.class)
+                                            || c.isAssignableFrom(StrField.class)) {
+                                        fieldIsInt = false;
+                                    } else if (c.isAssignableFrom(TrieIntField.class)) {
+                                        // pass
+                                    } else {
+                                        throw new SolrException(
+                                                ErrorCode.BAD_REQUEST,
+                                                "You make me sad - this field: "
+                                                        + fieldName
+                                                        + " is not indexed as integer :(");
+                                    }
+
+                                    FixedBitSet translatedBitSet = new FixedBitSet(reader.maxDoc());
+
+                                    SolrCacheWrapper<CitationCache<Object, Integer>> cacheWrapper =
+                                            super.getCache(fieldName);
+                                    if (cacheWrapper
+                                            != null) { // we are lucky and we have a cache that can
+                                        // translate values for us
+                                        for (int i = bits.nextSetBit(0);
+                                                i >= 0 && i < DocIdSetIterator.NO_MORE_DOCS;
+                                                i = bits.nextSetBit(i + 1)) {
+                                            if (fieldIsInt) {
+                                                int v = cacheWrapper.getLuceneDocId(0, i);
+                                                if (v == -1) continue;
+                                                translatedBitSet.set(v);
+                                            } else {
+                                                int v =
+                                                        cacheWrapper.getLuceneDocId(
+                                                                0, Integer.toString(i));
+                                                if (v == -1) continue;
+                                                translatedBitSet.set(v);
                                             }
                                         }
-                                    }
-                                } catch (IOException e) {
-                                    throw new SolrException(ErrorCode.SERVER_ERROR, e);
-                                }
+                                        bits = translatedBitSet;
+                                    } else {
 
-                                bits = translatedBitSet;
-                            }
-                            return bits;
-                        }
-                    };
+                                        if (!fieldIsInt || !field.isUninvertible()) {
+                                            throw new SolrException(
+                                                    ErrorCode.BAD_REQUEST,
+                                                    "You make me sad - this field: "
+                                                            + fieldName
+                                                            + " is not indexed as integer :(");
+                                        }
+
+                                        LeafReader irReader =
+                                                UninvertingReader.wrap(
+                                                        reader,
+                                                        Collections.singletonMap(
+                                                                        fieldName,
+                                                                        UninvertingReader.Type
+                                                                                .INTEGER_POINT)
+                                                                ::get);
+
+                                        NumericDocValues cache;
+                                        try {
+                                            cache = irReader.getNumericDocValues(fieldName);
+                                        } catch (IOException e) {
+                                            return translatedBitSet;
+                                        }
+
+                                        // suckers, we have to translate whateve integer value into
+                                        // a lucene docid
+                                        log.warn(
+                                                "We are translating values for a field without a cache: {}. Terrible, terrible idea!",
+                                                fieldName);
+
+                                        // TODO:rca - verify the cache has been moved to the
+                                        // iterator's position
+                                        DocIdSetIterator iterator =
+                                                DocIdSetIterator.all(reader.maxDoc());
+                                        try {
+                                            while (iterator.nextDoc()
+                                                    != DocIdSetIterator.NO_MORE_DOCS) {
+                                                if (cache.advanceExact(iterator.docID())) {
+                                                    int docValue = (int) cache.longValue();
+                                                    if (docValue < bits.length()
+                                                            && docValue > 0
+                                                            && bits.get(docValue)) {
+                                                        translatedBitSet.set(iterator.docID());
+                                                    }
+                                                }
+                                            }
+                                        } catch (IOException e) {
+                                            throw new SolrException(ErrorCode.SERVER_ERROR, e);
+                                        }
+
+                                        bits = translatedBitSet;
+                                    }
+                                    return bits;
+                                }
+                            };
                     return p;
                 }
 
                 return null;
             }
-
         };
     }
 
@@ -502,9 +542,14 @@ public class BitSetQParserPlugin extends QParserPlugin {
         return baos.toByteArray();
     }
 
+    InflaterInputStream openBitSetDecoder(ByteArrayInputStream input, boolean gzip)
+            throws IOException {
+        return gzip ? new GZIPInputStream(input) : new InflaterInputStream(input);
+    }
+
     protected byte[] unGZip(byte[] data) throws IOException {
         ByteArrayInputStream bais = new ByteArrayInputStream(data);
-        GZIPInputStream zipStream = new GZIPInputStream(bais);
+        InflaterInputStream zipStream = openBitSetDecoder(bais, true);
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
         byte[] buffer = new byte[1024];
@@ -528,7 +573,7 @@ public class BitSetQParserPlugin extends QParserPlugin {
 
     private byte[] unZip(byte[] data) throws IOException {
         ByteArrayInputStream bais = new ByteArrayInputStream(data);
-        InflaterInputStream zipStream = new InflaterInputStream(bais);
+        InflaterInputStream zipStream = openBitSetDecoder(bais, false);
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
         byte[] buffer = new byte[1024];
@@ -573,4 +618,7 @@ public class BitSetQParserPlugin extends QParserPlugin {
     protected int[] BIG_ENDIAN_BIT_MASK = {0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01};
     protected int[] LITTLE_ENDIAN_BIT_MASK = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
 
+    String newRequestCacheId() {
+        return UUID.randomUUID().toString();
+    }
 }

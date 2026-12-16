@@ -19,6 +19,7 @@ import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
 import org.apache.solr.common.util.ContentStream;
 import org.apache.solr.common.util.ContentStreamBase;
 import org.apache.solr.common.util.NamedList;
+import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.request.SolrQueryRequestBase;
 import org.apache.solr.util.RefCounted;
 import org.junit.BeforeClass;
@@ -208,8 +209,7 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='7015']");
     }
 
-
-    public void testUnfieldedSearch() throws Exception {
+    public void testVirtualFieldExclusionInUnfieldedSearch() {
         assertU(adoc("id", "2101", "bibcode", "2101test", "title", "netpune atmospheres"));
         assertU(adoc("id", "2102", "bibcode", "2102test", "title", "netpune exoplanet atmospheres"));
         assertU(adoc("id", "2103", "bibcode", "2103test", "title", "netpune atmospheres", "abstract", "exoplanet"));
@@ -223,13 +223,18 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='2101']");
         assertQ(req("defType", "aqp", "q", "netpune -full:\"exoplanet\" atmospheres", "qf", "title"),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='2101']");
+    }
+
+    public void testDefaultUnfieldedSearchIncludesAcknowledgments() {
         assertU(adoc("id", "3401", "bibcode", "issue34-ack",
                 "ack", "issue34acktoken"));
         assertU(commit("waitSearcher", "true"));
         assertQ(req("defType", "aqp", "q", "issue34acktoken", "fl", "id"),
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='3401']");
+    }
 
+    public void testNearAcrossFieldAliasesAndExplicitFields() throws Exception {
         assertQueryEquals(
                 req("defType", "aqp", "q", "foo NEAR2 bar", "qf", "bibcode^5 title^10",
                         "aqp.unfielded.tokens.strategy", "disjuncts", "aqp.unfielded.tokens.new.type",
@@ -247,10 +252,11 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "", BooleanQuery.class);
 
         assertQueryParseException(req("defType", "aqp", "q", "bibcode:foo NEAR2 title:bar"));
+    }
+
+    public void testUnfieldedNearMatchesOnlyWithinOneField() {
         assertU(adoc("id", "7801", "bibcode", "2000TEST...7801F", "title", "Frew bridge J"));
         assertU(adoc("id", "7802", "bibcode", "frew", "title", "J"));
-        assertU(adoc("id", "7803", "bibcode", "group-positive", "title", "alpha bridge beta gamma"));
-        assertU(adoc("id", "7804", "bibcode", "beta", "title", "alpha gamma"));
         assertU(commit("waitSearcher", "true"));
         assertQ(req("defType", "aqp", "df", "unfielded_search", "q", "frew NEAR2 j",
                         "qf", "bibcode^5 title^10",
@@ -262,17 +268,32 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='7801']");
+    }
+
+    public void testNearRequiresEveryTermInConjunction() {
+        assertU(
+                adoc(
+                        "id",
+                        "7803",
+                        "bibcode",
+                        "group-positive",
+                        "title",
+                        "alpha bridge beta gamma"));
+        assertU(adoc("id", "7804", "bibcode", "beta", "title", "alpha gamma"));
+        assertU(commit("waitSearcher", "true"));
         assertQ(req("defType", "aqp", "q", "title:(alpha AND beta) NEAR2 gamma",
                         "qf", "title", "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple"),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='7803']");
+    }
 
-        // when we generate the phrase search, ignore acronyms
+    public void testUnfieldedPhraseHonorsUppercaseTokenLimit() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "FOO BAR BAZ", "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple", "aqp.unfielded.max.uppercase.tokens", "2", "qf", "title"),
                 "(((title:foo) (title:bar) (title:baz)) | title:\"foo bar baz\")", DisjunctionMaxQuery.class);
+    }
 
-        // have constant scoring work even for unfielded searches
+    public void testUnfieldedConstantScoringAndFieldBoosts() throws Exception {
         assertQueryEquals(
                 req("defType", "aqp", "q", "foo bar", "qf", "bibcode^5 title^10", "aqp.constant_scoring", "bibcode^6"),
                 "+(((ConstantScore(bibcode:foo))^6.0)^5.0 | (title:foo)^10.0) +(((ConstantScore(bibcode:bar))^6.0)^5.0 | (title:bar)^10.0)",
@@ -283,7 +304,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "foo bar", "qf", "bibcode^5 title^10", "aqp.constant_scoring", ""),
                 "+((bibcode:foo)^5.0 | (title:foo)^10.0) +((bibcode:bar)^5.0 | (title:bar)^10.0)", BooleanQuery.class);
+    }
 
+    public void testUnfieldedAuthorExpansionUsesAdismax() throws Exception {
         /*
          * Unfielded search should be expanded automatically by edismax
          *
@@ -322,17 +345,14 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 req("defType", "aqp", "q", "title:foo or \"forman, c\"", "qf", "author^2.3 title abstract^0.4"),
                 "title:foo ((abstract:\"forman c\")^0.4 | ((author:forman, c | author:forman, christine | author:jones, c | author:jones, christine | author:forman, c* | author:forman,))^2.3 | title:\"forman c\")",
                 BooleanQuery.class);
+    }
 
-        // this should not call edismax (because qf is missing)
+    public void testUnfieldedAuthorUsesDefaultFieldWithoutQf() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "accomazzi", "df", "author"),
                 "author:accomazzi, author:accomazzi,*", BooleanQuery.class);
+    }
 
-        /*
-         * Now various cases of multi-token unfielded searches (incl multi-token
-         * synonyms) and full author parse
-         */
-
-        // this is default behaviour, if you see 'all:' it means edismax didn't parse it
+    public void testUnfieldedTokensFollowingFieldedAuthor() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:accomazzi, alberto property:refereed apj"),
                 "+(author:accomazzi, author:accomazzi,*) +all:alberto +property:refereed +all:apj", BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "author:huchra supernova"),
@@ -366,6 +386,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // (title:acr::rst)^1.0 (keyword:syn::r s t)^0.45 (keyword:acr::rst)^0.45
         // property:refereedrst))
 
+    }
+
+    public void testUnfieldedMultiplyKeepsSingleTokenSynonyms() throws Exception {
         // #238 - single synonyms were caught by the multi-synonym component
         // also note:
         // the 'qf' is not set, but still edismax is responsible for parsing this query
@@ -408,10 +431,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "aqp.unfielded.tokens.new.type", "simple", "qf", "title keyword"),
                 "+(((Synonym(keyword:pink keyword:syn::pinkish) | Synonym(title:pink title:syn::pinkish)) (keyword:elephant | title:elephant)) (keyword:\"(pink syn::pinkish) elephant\" | title:\"(pink syn::pinkish) elephant\")) +title:foo",
                 BooleanQuery.class);
+    }
 
-        // multi-token combined with single token
-        // the unfielded search should be exapnded with the phrase "x r s t"
-        // and "r s t" should be properly analyzed into: "x rst" OR "x r s t"
+    public void testUnfieldedStrategiesKeepMultiTokenSynonyms() throws Exception {
         assertQueryEquals(
                 req("defType", "aqp", "q", "r s t", "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple", "aqp.unfielded.phrase.edismax.synonym.workaround",
@@ -438,7 +460,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "false", "qf", "title^0.9 keyword_norm^0.7"),
                 "(((keyword_norm:x)^0.7 | (title:x)^0.9) ((keyword_norm:r)^0.7 | (title:r)^0.9) ((keyword_norm:s)^0.7 | (title:s)^0.9) ((keyword_norm:t)^0.7 | (title:t)^0.9) ((keyword_norm:y)^0.7 | (title:y)^0.9)) ((keyword_norm:\"x r s t y\")^0.7 | ((title:\"x r s t y\" | title:\"x (syn::r s t syn::rst acr::rst) ? ? y\"~3))^0.9)",
                 BooleanQuery.class);
+    }
 
+    public void testUnfieldedMultiplyInterpretsCommaSeparatedName() throws Exception {
         // author search, unfielded (which looks as one token) - it looks like that to
         // adismax, but aqp will see two tokens...
         // the result is crazy because of recursive parsing
@@ -1016,7 +1040,7 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         }
     }
 
-    public void testPastedSearchWithAndAndStopwords() throws Exception {
+    private void indexUnfieldedStopwordControls() {
         assertU(adoc("id", "1171", "bibcode", "2014AJ....147..133P",
                 "title", "Magnetite Authigenesis and the Warming of Early Mars"));
         assertU(adoc("id", "1172", "bibcode", "2014AJ....147..134P",
@@ -1028,7 +1052,10 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertU(adoc("id", "1175", "bibcode", "2014AJ....147..137P",
                 "title", "Magnetite Negative Exact Control"));
         assertU(commit("waitSearcher", "true"));
+    }
 
+    public void testPastedTitleWithConjunctionsAndStopwords() {
+        indexUnfieldedStopwordControls();
         String[] queries = {
                 "Magnetite Authigenesis and the Warming of Early Mars",
                 "Magnetite Authigenesis Warming of Early Mars",
@@ -1045,7 +1072,10 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                     "//doc/str[@name='id'][not(.='1172')]",
                     "//doc/str[@name='id'][not(.='1173')]");
         }
+    }
 
+    public void testExactUnfieldedStopwordIsRequired() {
+        indexUnfieldedStopwordControls();
         assertQ(req("defType", "aqp", "q", "=the AND Magnetite"),
                 "//*[@numFound='1']",
                 "not(//doc/str[@name='id'][.='1171'])",
@@ -1056,13 +1086,20 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='1174']",
                 "//doc/str[@name='id'][not(.='1171')]",
                 "//doc/str[@name='id'][not(.='1175')]");
+    }
 
+    public void testIdentifierFieldRetainsStopword() {
+        indexUnfieldedStopwordControls();
         assertQ(req("defType", "aqp", "q", "identifier:the"),
                 "//*[@numFound='2']",
                 "//doc/str[@name='id'][.='1173']",
                 "//doc/str[@name='id'][.='1174']",
                 "//doc/str[@name='id'][not(.='1171')]",
                 "//doc/str[@name='id'][not(.='1172')]");
+    }
+
+    public void testSignedUnfieldedStopwordsRemainClauses() {
+        indexUnfieldedStopwordControls();
         assertQ(req("defType", "aqp", "q", "Magnetite -the"),
                 "//*[@numFound='2']",
                 "//doc/str[@name='id'][.='1171']",
@@ -1075,27 +1112,31 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][not(.='1171')]",
                 "//doc/str[@name='id'][not(.='1173')]",
                 "//doc/str[@name='id'][not(.='1175')]");
+    }
 
+    public void testQuotedAndUnquotedStopwordsDifferInPastedSearch() {
         // Reversed terms prevent the companion phrase branch from hiding a
         // required stopword in the normal unquoted whitespace branch.
         assertU(adoc("id", "1176", "bibcode", "b1176", "title", "glacial quartz"));
         assertU(adoc("id", "1177", "bibcode", "b1177", "title", "quartz unrelated"));
         assertU(commit("waitSearcher", "true"));
-        try {
-            assertQ(req("defType", "aqp", "q", "quartz the glacial"),
-                    "//*[@numFound='1']",
-                    "//doc/str[@name='id'][.='1176']",
-                    "not(//doc/str[@name='id'][.='1177'])");
-            assertQ(req("defType", "aqp", "q", "\"quartz the glacial\""),
-                    "//*[@numFound='0']");
-        } finally {
-            assertU(delI("1176"));
-            assertU(delI("1177"));
-            assertU(commit("waitSearcher", "true"));
-        }
+        assertQ(
+                req("defType", "aqp", "q", "quartz the glacial"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1176']",
+                "not(//doc/str[@name='id'][.='1177'])");
+        assertQ(req("defType", "aqp", "q", "\"quartz the glacial\""), "//*[@numFound='0']");
+    }
+
+    public void testUnrelatedPastedTitleMatchesNothing() {
+        indexUnfieldedStopwordControls();
         assertQ(req("defType", "aqp", "q",
                         "The case for a minute-long merger-driven gamma-ray burst from fast-cooling synchrotron emission"),
                 "//*[@numFound='0']");
+    }
+
+    public void testFuzzyAndWildcardStopwordsRemainClauses() {
+        indexUnfieldedStopwordControls();
         assertQ(req("defType", "aqp", "q", "Magnetite AND the~0.8"),
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='1174']",
@@ -1163,6 +1204,36 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
             assertU(delI("11760"));
             assertU(delI("11761"));
             assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testAdismaxMultipliesFunctionBoosts() throws Exception {
+        indexQuartzForScoring();
+        float baseScore = adismaxQuartzScore();
+        assertTrue(baseScore > 0);
+        assertEquals(2 * baseScore, adismaxQuartzScore("boost", "2"), 0.00001f);
+        assertEquals(6 * baseScore, adismaxQuartzScore("boost", "2", "boost", "3"), 0.00001f);
+    }
+
+    public void testAdismaxAddsWeightedFunctionScore() throws Exception {
+        indexQuartzForScoring();
+        float baseScore = adismaxQuartzScore();
+        assertEquals(baseScore + 3, adismaxQuartzScore("bf", "sum(1,2)"), 0.00001f);
+        assertEquals(baseScore + 6, adismaxQuartzScore("bf", "sum(1,2)^2"), 0.00001f);
+    }
+
+    private void indexQuartzForScoring() {
+        assertU(adoc("id", "223001", "bibcode", "quartz-score", "title", "Quartz"));
+        assertU(adoc("id", "223002", "bibcode", "quartz-decoy", "title", "Unrelated article"));
+        assertU(commit("waitSearcher", "true"));
+    }
+
+    private float adismaxQuartzScore(String... boostParams) throws Exception {
+        try (SolrQueryRequest request = req(params("qf", "title"), boostParams)) {
+            Query query = QParser.getParser("quartz", "adismax", request).getQuery();
+            TopDocs hits = request.getSearcher().search(query, 2);
+            assertEquals(1L, hits.totalHits.value);
+            return hits.scoreDocs[0].score;
         }
     }
 
@@ -1290,12 +1361,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "not(//doc/str[@name='id'][.='902'])");
     }
 
-    public void testSpecialCases() throws Exception {
-
-        assertU(adoc("id", "61", "bibcode", "b61", "title",
-                "A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk?"));
-
-        assertU(adoc("id", "2", "bibcode", "XXX", "abstract", "foo bar baz", "title", "title bitle"));
+    public void testStandaloneWildcardCombinedWithTerms() {
+        assertU(adoc("id", "61", "bibcode", "b61", "title", "Unrelated paper"));
+        assertU(adoc("id", "2", "bibcode", "b2", "abstract", "foo bar baz"));
 
         assertU(adoc("id", "62", "bibcode", "b62", "title", "MOND"));
         assertU(adoc("id", "63", "bibcode", "b63", "title", "Newtonian gravity"));
@@ -1313,19 +1381,44 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='2']",
                 "//doc/str[@name='id'][.='63']",
                 "not(//doc/str[@name='id'][.='62'])");
+    }
 
+    public void testQuotedTitleContainingColon() {
+        indexProtostellarTitle();
         assertQ(req("q",
                         "title:\"A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk\""),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
-        // A lone dollar is analyzed away, but it must produce a safe no-match
-        // rather than the obsolete trailing-author-position error.
-        assertQ(req("defType", "aqp", "q", "$"), "//*[@numFound='0']");
+    }
 
-        // check NEAR ignores order
+    public void testLoneDollarMatchesNothing() {
+        assertU(adoc("id", "1", "bibcode", "dollar-control", "title", "Control paper"));
+        assertU(commit());
+        assertQ(req("defType", "aqp", "q", "$"), "//*[@numFound='0']");
+    }
+
+    public void testNearIgnoresTermOrder() {
+        indexProtostellarTitle();
         assertQ(req("q", "title:(rotation NEAR2 profile)"), "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
         assertQ(req("q", "title:(profile NEAR2 rotation)"), "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
+    }
 
+    private void indexProtostellarTitle() {
+        assertU(
+                adoc(
+                        "id",
+                        "61",
+                        "bibcode",
+                        "b61",
+                        "title",
+                        "A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk?"));
+        assertU(commit());
+    }
+
+    public void testMalformedFirstAuthorQuoteIsRejected() {
         assertQEx("INVALID_SYNTAX", req("q", "author:\"^\"de marco year:2015"), 400);
+    }
+
+    public void testUnquotedFirstAuthorKeepsFollowingField() {
         // The second title is a decoy; the suffix must remain a year filter.
         assertU(adoc("id", "1041", "bibcode", "b1041", "author", "Montez, R.", "year", "2017", "title", "hello"));
         assertU(adoc("id", "1042", "bibcode", "b1042", "author", "Montez, R.", "year", "2018", "title", "2017"));
@@ -1338,8 +1431,24 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='1041']",
                 "//doc[not(str[@name='id']='1042')]");
+    }
 
+    private void indexSimilaritySource() {
+        assertU(
+                adoc(
+                        "id",
+                        "2",
+                        "bibcode",
+                        "XXX",
+                        "abstract",
+                        "foo bar baz",
+                        "title",
+                        "title bitle"));
+        assertU(commit("waitSearcher", "true"));
+    }
 
+    public void testSimilarityOfInputTextAndFrequencyThresholds() throws Exception {
+        indexSimilaritySource();
         assertQ(req("q", "similar(foo bar baz title bitle, input abstract title, 100, 100, 1, 1)"),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='2']");
 
@@ -1351,7 +1460,10 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // change defaults
         assertQ(req("q", "similar(foo bar baz, input abstract, 100, 100, 1, 1)"), "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='2']");
+    }
 
+    public void testSimilarityFromIndexedDocumentAndSelectedFields() throws Exception {
+        indexSimilaritySource();
         assertQueryEquals(req("defType", "aqp", "q", "similar(recid:2, title)"), "+like:title bitle  -BitSetQuery(1)",
                 BooleanQuery.class);
 
@@ -1368,18 +1480,32 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "similar(bibcode:XXX, title abstract)"),
                 "+like:foo bar baz title bitle  -BitSetQuery(1)", BooleanQuery.class);
+    }
 
-        RefCounted<SolrIndexSearcher> ir = h.getCore().getSearcher();
-        int md = ir.get().maxDoc();
-        ir.decref();
+    public void testSimilarityFromTopNSubqueryExcludesItsSourceDocument() throws Exception {
+        indexSimilaritySource();
+        assertU(
+                adoc(
+                        "id",
+                        "3",
+                        "bibcode",
+                        "similarity-neighbor",
+                        "abstract",
+                        "other",
+                        "title",
+                        "title bitle foo"));
+        assertU(commit("waitSearcher", "true"));
 
-        assertQueryEquals(req("defType", "aqp", "q", "similar(topn(200, abstract:foo), title abstract)"),
-                "+like:foo bar baz title bitle  -BitSetQuery(" + (md - 1) + ")", BooleanQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "similar(topn(200, abstract:foo) , title abstract) foo"),
-                "+(+like:foo bar baz title bitle  -BitSetQuery(" + (md - 1) + ")) +all:foo",
-                BooleanQuery.class);
+        String similar = "similar(topn(200, abstract:foo), title abstract)";
+        for (String query : List.of(similar, similar + " foo")) {
+            assertQ(
+                    req("defType", "aqp", "q", query, "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='3']");
+        }
+    }
 
-        // make sure the cache key of the query is different
+    public void testQueryHashDistinguishesAdditionalAuthorClause() throws Exception {
         Query aq = assertQueryEquals(req("defType", "aqp", "q", "author:\"Accomazzi, A\" abs:\"ADS\" year:2000-2015"),
                 "+(author:accomazzi, a | author:accomazzi, a* | author:accomazzi,) +(abstract:acr::ads title:acr::ads keyword:acr::ads) +year:[2000 TO 2015]",
                 BooleanQuery.class);
@@ -1389,24 +1515,21 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "+(author:accomazzi, a | author:accomazzi, a* | author:accomazzi,) +(abstract:acr::ads title:acr::ads keyword:acr::ads) +year:[2000 TO 2015]",
                 BooleanQuery.class);
 
-        // System.out.println(aq.hashCode());
-        // System.out.println(bq.hashCode());
-        // System.out.println(cq.hashCode());
-
         assertNotSame(aq, bq);
         assertNotSame(aq, cq);
 
         assertTrue(aq.hashCode() != bq.hashCode());
         assertEquals(aq.hashCode(), cq.hashCode());
+    }
 
-
-        // constant() score
+    public void testConstantScoreFunctionWrapsBoostedQuery() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo)"), "ConstantScore(title:foo)",
                 ConstantScoreQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo^2)"), "ConstantScore((title:foo)^2.0)",
                 ConstantScoreQuery.class);
+    }
 
-        // allow to set scoring method for a given field
+    public void testAuthorPrefixRewriteMethods() throws Exception {
         BooleanQuery q = (BooleanQuery) assertQueryEquals(
                 req("defType", "aqp", "q", "author:riess", "aqp.qprefix.scoring.author", "boolean"),
                 "author:riess, author:riess,*", BooleanQuery.class);
@@ -1430,7 +1553,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "author:riess, author:riess,*", BooleanQuery.class);
         assertEquals(((PrefixQuery) q.clauses().get(1).getQuery()).getRewriteMethod().getClass(),
                 MultiTermQuery.TopTermsScoringBooleanQueryRewrite.class);
+    }
 
+    public void testSynonymExpansionInsideVirtualFieldDisjunction() throws Exception {
         // verification for https://github.com/romanchyla/montysolr/issues/45
         // expansion of synonyms inside a virtual field together with nested boolean
         // query
@@ -1470,25 +1595,26 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         + "Synonym(keyword:acr::hst keyword:syn::hst keyword:syn::hubble space telescope)) "
                         + "(abstract:baz title:baz keyword:baz)",
                 BooleanQuery.class);
+    }
 
+    public void testNearProjectsOntoVirtualFieldBranches() throws Exception {
         // https://github.com/romanchyla/montysolr/issues/78
         // make proximity operators work with virtual fields
         assertQueryEquals(req("defType", "aqp", "q", " full:\"frew\" NEAR2 full:\"j\""),
                 "spanNear([ack:frew, ack:j], 2, false) spanNear([(abstract:frew)^2.0, (abstract:j)^2.0], 2, false) spanNear([(title:frew)^2.0, (title:j)^2.0], 2, false) spanNear([body:frew, body:j], 2, false) spanNear([keyword:frew, keyword:j], 2, false)",
                 BooleanQuery.class);
+    }
 
-
-        // yeah, if you don't specify any field, then i'll refuse to serve you anything
-        // useful!
-
-        // fuzzy search for authors
+    public void testFuzzyAuthorNames() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:kurtz~2"), "author:kurtz,~2", FuzzyQuery.class);
 
         // levenshtein automata only considers distances (and max is 2)
 
         assertQueryEquals(req("defType", "aqp", "q", "author:\"Hoffmann, W.\"~2"), "author:hoffmann, w~2",
                 FuzzyQuery.class);
+    }
 
+    public void testExactMarkerPreservesAsciiFoldingButDisablesSynonyms() throws Exception {
         // inconsistency disabling synonyms: #39
         assertQueryEquals(req("defType", "aqp", "q", "full:bremßtrahlung"),
                 "Synonym(ack:bremsstrahlung ack:bremßtrahlung ack:syn::brehmen) "
@@ -1508,9 +1634,12 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "Synonym(body:bremsstrahlung body:bremßtrahlung body:syn::brehmen)", SynonymQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "=body:bremßtrahlung"),
                 "Synonym(body:bremsstrahlung body:bremßtrahlung)", SynonymQuery.class);
+    }
 
-        // disable synonyms (also for virtual fiels) - #36
-        assertQueryEquals(req("defType", "aqp", "q", "abs:\"dark energy\""),
+    public void testExactMarkerScopesVirtualFieldSynonymSuppression() throws Exception {
+        // #36
+        assertQueryEquals(
+                req("defType", "aqp", "q", "abs:\"dark energy\""),
                 "(abstract:\"dark energy\" | Synonym(abstract:acr::de abstract:syn::dark energy abstract:syn::de)) (title:\"dark energy\" | Synonym(title:acr::de title:syn::dark energy title:syn::de)) (keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de))",
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "=abs:\"dark energy\""),
@@ -1527,13 +1656,15 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "abs:(=weak weak)"),
                 "+(abstract:weak title:weak keyword:weak) +(Synonym(abstract:syn::lightweak abstract:weak) Synonym(title:syn::lightweak title:weak) Synonym(keyword:syn::lightweak keyword:weak))",
                 BooleanQuery.class);
+    }
 
-        // full - virtual field with wrong date
+    public void testVirtualFieldTreatsMalformedDatesAsText() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "full:(\"15-52-15050\" OR \"15-32-21062\")"),
                 "((ack:155215050 | ack:\"15 52 15050\") ((abstract:155215050 | abstract:\"15 52 15050\"))^2.0 ((title:155215050 | title:\"15 52 15050\"))^2.0 (body:155215050 | body:\"15 52 15050\") (keyword:155215050 | keyword:\"15 52 15050\")) ((ack:153221062 | ack:\"15 32 21062\") ((abstract:153221062 | abstract:\"15 32 21062\"))^2.0 ((title:153221062 | title:\"15 32 21062\"))^2.0 (body:153221062 | body:\"15 32 21062\") (keyword:153221062 | keyword:\"15 32 21062\"))",
                 BooleanQuery.class);
+    }
 
-        // nested functions should parse well: citations(author:"^kurtz")
+    public void testNestedCitationFunctionsWithPositionalAuthor() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "citations(author:\"^kurtz\")"),
                 "SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -1541,16 +1672,23 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "citations(citations(author:\"^kurtz\"))"),
                 "SecondOrderQuery(SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache)), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-        // #30 - first_author and author:"^fooo" give diff results
+    public void testFirstAuthorFieldExpandsNameVariations() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "first_author:\"kurtz, m j\""),
                 "(first_author:kurtz, m j | first_author:kurtz, m j* | first_author:/kurtz, m[^ ]*/ | first_author:/kurtz, m[^ ]* j.*/ | first_author:kurtz, m | first_author:kurtz,)",
                 DisjunctionMaxQuery.class);
         // TODO: Re-enable this after fixing SpanOr query string comparison
-//        assertQueryEquals(req("defType", "aqp", "q", "author:\"^kurtz, m j\""),
-//                "spanPosRange(spanOr([author:kurtz, m j, SpanMultiTermQueryWrapper(author:kurtz, m j*), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]*/), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]* j.*/), author:kurtz, m, author:kurtz,]), 0, 1)",
-//                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "author:\"^kurtz, m j\""),
+        //                "spanPosRange(spanOr([author:kurtz, m j,
+        // SpanMultiTermQueryWrapper(author:kurtz, m j*), SpanMultiTermQueryWrapper(author:/kurtz,
+        // m[^ ]*/), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]* j.*/), author:kurtz, m,
+        // author:kurtz,]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
 
+    }
+
+    public void testMultiplyUnfieldedTokensInsideParentheses() throws Exception {
         // strange effect of paranthesis - github #23; we want to see this even (inside
         // brackets)
         // +(
@@ -1591,8 +1729,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "simple", "aqp.unfielded.tokens.function.name", "edismax_combined_aqp"),
                 "+(+(abstract:stephen | title:stephen) +(abstract:murray | title:murray)) +author_facet_hier:0/murray, s",
                 BooleanQuery.class);
+    }
 
-        // virtual fields (their definition is in the solrconfig.xml)
+    public void testVirtualFieldExpansionAndBoosts() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "full:foo"),
                 "ack:foo (abstract:foo)^2.0 (title:foo)^2.0 body:foo keyword:foo", BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "full:\"foo phrase\""),
@@ -1600,15 +1739,15 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "abs:foo"), "abstract:foo title:foo keyword:foo",
                 BooleanQuery.class);
+    }
 
-
-        // added ability to interactively tweak queries
+    public void testTweakParsesCitationCollectorConfiguration() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "tweak(collector_final_value=ARITHM_MEAN, citations(author:foo))"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-
-        // trendy() - what people read, it reads data from index
+    public void testTrendingUsesIndexedReaderValues() throws Exception {
         assertU(addDocs("author", "muller", "reader", "bibcode1", "reader", "bibcode2"));
         assertU(addDocs("author", "muller", "reader", "bibcode2", "reader", "bibcode4"));
         assertU(addDocs("author", "muller", "reader", "bibcode5", "reader", "bibcode2"));
@@ -1616,7 +1755,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "trending(author:muller)"),
                 "(like:bibcode1 bibcode2 bibcode2 bibcode4 bibcode5 bibcode2)^2.0", BoostQuery.class);
+    }
 
+    public void testPosRejectsWrongArityAndTrailingPositionSyntax() throws Exception {
         // pos() operator
 //        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A\", 1, 100)"),
 //                "spanPosRange(spanOr([author:accomazzi, a, SpanMultiTermQueryWrapper(author:accomazzi, a*), author:accomazzi,]), 0, 100)",
@@ -1635,29 +1776,46 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // old positional search
         // TODO: check for the generated warnings
 
-//        assertQueryEquals(req("defType", "aqp", "q", "^two"),
-//                "spanPosRange(spanOr([author:two,, SpanMultiTermQueryWrapper(author:two,*)]), 0, 1)",
-//                SpanPositionRangeQuery.class);
-//        assertQueryEquals(req("defType", "aqp", "q", "one ^two, j k"),
-//                "+all:one +spanPosRange(spanOr([author:two, j k, SpanMultiTermQueryWrapper(author:two, j k*), SpanMultiTermQueryWrapper(author:/two, j[^ ]*/), SpanMultiTermQueryWrapper(author:/two, j[^ ]* k.*/), author:two, j, author:two,]), 0, 1)",
-//                BooleanQuery.class);
-//        assertQueryEquals(req("defType", "aqp", "q", "one \"^phrase, author\"", "qf", "title author"),
-//                "+(((author:one, author:one,*)) | title:one) +spanPosRange(spanOr([author:phrase, author, SpanMultiTermQueryWrapper(author:phrase, author *), author:phrase, a, SpanMultiTermQueryWrapper(author:phrase, a *), author:phrase,]), 0, 1)",
-//                BooleanQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "^two"),
+        //                "spanPosRange(spanOr([author:two,,
+        // SpanMultiTermQueryWrapper(author:two,*)]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "one ^two, j k"),
+        //                "+all:one +spanPosRange(spanOr([author:two, j k,
+        // SpanMultiTermQueryWrapper(author:two, j k*), SpanMultiTermQueryWrapper(author:/two, j[^
+        // ]*/), SpanMultiTermQueryWrapper(author:/two, j[^ ]* k.*/), author:two, j, author:two,]),
+        // 0, 1)",
+        //                BooleanQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "one \"^phrase, author\"", "qf",
+        // "title author"),
+        //                "+(((author:one, author:one,*)) | title:one)
+        // +spanPosRange(spanOr([author:phrase, author, SpanMultiTermQueryWrapper(author:phrase,
+        // author *), author:phrase, a, SpanMultiTermQueryWrapper(author:phrase, a *),
+        // author:phrase,]), 0, 1)",
+        //                BooleanQuery.class);
 
         // author expansion can generate regexes, so we should deal with them (actually
         // we ignore them)
-//        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A. K. B.\", 1)"),
-//                "spanPosRange(spanOr([author:accomazzi, a k b, SpanMultiTermQueryWrapper(author:accomazzi, a k b*), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]*/), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]*/), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]* b.*/), author:accomazzi, a, author:accomazzi,]), 0, 1)",
-//                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A. K. B.\",
+        // 1)"),
+        //                "spanPosRange(spanOr([author:accomazzi, a k b,
+        // SpanMultiTermQueryWrapper(author:accomazzi, a k b*),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]*/),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]*/),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]* b.*/), author:accomazzi, a,
+        // author:accomazzi,]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
 
+    }
+
+    public void testCommaAfterQuotedFirstAuthor() throws Exception {
         // #322 - trailing comma
         assertQueryEquals(req("defType", "aqp", "q", "author:\"^roberts\", author:\"ables\""),
                 "+spanPosRange(spanOr([author:roberts,, SpanMultiTermQueryWrapper(author:roberts,*)]), 0, 1) +(author:ables, author:ables,*)",
                 BooleanQuery.class);
+    }
 
-
-
+    public void testAqpAndEdismaxBooleanOperators() throws Exception {
         /*
          * It is different if Aqp handles the boolean operations or if edismax() does
          * it.
@@ -1693,16 +1851,16 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "dog cat", "qf", "title^1 abstract^0.5"), // aqp
                 "+((abstract:dog)^0.5 | title:dog) +((abstract:cat)^0.5 | title:cat)", BooleanQuery.class);
+    }
 
-        // make sure the *:* query is not parsed by edismax
+    public void testMatchAllBypassesEdismax() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "*", "qf", "author^2.3 title abstract^0.4"), "*:*",
                 MatchAllDocsQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "*:*", "qf", "author^2.3 title abstract^0.4"), "*:*",
                 MatchAllDocsQuery.class);
+    }
 
-        /*
-         * raw() function operator
-         */
+    public void testRawFunctionRejectsMissingLocalParameters() throws Exception {
 
         // TODO: #234
         // need to add a processor which puts these local values into a request object
@@ -1715,7 +1873,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // Bar\")"), "x:\"Foo Bar\"", TermQuery.class);
 
         assertQueryParseException(req("defType", "aqp", "f", "myfield", "q", "raw(Foo Bar)"));
+    }
 
+    public void testDelegatedQueryRespectsFieldStopwords() throws Exception {
         // if we use the solr analyzer to parse the query, all is configured to remove
         // stopwords
         assertQueryEquals(req("defType", "aqp", "q", "edismax(dog OR cat) OR title:bat all:but", "df", "all"),
@@ -1725,12 +1885,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // 'but'
         assertQueryEquals(req("defType", "aqp", "q", "edismax(dog OR cat) OR title:bat OR pub:but", "df", "all"),
                 "((all:dog) (all:cat)) title:bat pub:but", BooleanQuery.class);
+    }
 
-        /**
-         * new function queries, the 2nd order citation operators
-         */
-
-        // references()
+    public void testReferencesAndCitationsInBooleanQueries() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "references(author:foo)"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitesRAM(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -1747,8 +1904,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "citations(author:foo)"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-        // useful() - ads classic implementation
+    public void testUsefulOperatorsBuildReferenceCollectors() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "useful(author:foo)"),
                 "SecondOrderQuery(SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorCitesRAM(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -1765,8 +1923,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "all:(x OR z) useful2(author:foo OR title:body)"),
                 "+(all:x all:z) +SecondOrderQuery(SecondOrderQuery((author:foo, author:foo,*) title:body, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorOperatorExpertsCiting(cache=citations-cache, boost=float[] cite_read_boost))",
                 BooleanQuery.class);
+    }
 
-        // reviews() - ADS classic impl
+    public void testReviewsOperatorsBuildCitationCollectors() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "reviews(author:foo)"),
                 // "SecondOrderQuery(SecondOrderQuery(author:foo, author:foo,*,
                 // collector=SecondOrderCollectorTopN(200)),
@@ -1795,8 +1954,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 // boost=float[] cite_read_boost))",
                 "+(all:x all:z) +SecondOrderQuery(SecondOrderQuery((author:foo, author:foo,*) title:body, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorCitingTheMostCited(cache=citations-cache, boost=float[] cite_read_boost))",
                 BooleanQuery.class);
+    }
 
-        // classic_relevance() - cr()
+    public void testClassicRelevanceDefaultsAndExplicitWeight() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "classic_relevance(title:foo)"),
                 "SecondOrderQuery(title:foo, collector=SecondOrderCollectorAdsClassicScoringFormula(cache=citations-cache, boost=float[] cite_read_boost, lucene=0.5, adsPart=0.5))",
                 SecondOrderQuery.class);
@@ -1831,17 +1991,14 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='9882']");
     }
 
-
-
-    public void testSearch() throws Exception {
-
-        // search for all docs with a field
+    public void testWildcardOnlyFieldQueries() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "title:*", "aqp.allow.leading_wildcard", "true"), "title:*",
                 PrefixQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "title:?", "aqp.allow.leading_wildcard", "true"), "title:?",
                 WildcardQuery.class);
+    }
 
-        // fun test of a crazy span query
+    public void testNearWithWildcardBooleanGroups() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "(consult* or advis*) NEAR4 (fee or retainer or salary or bonus)"),
                 "spanNear([spanOr([SpanMultiTermQueryWrapper(all:consult*), SpanMultiTermQueryWrapper(all:advis*)]), spanOr([all:fee, all:retainer, all:salary, all:bonus])], 4, false)",
                 SpanNearQuery.class);
@@ -1849,7 +2006,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 req("defType", "aqp", "q", "(consult* and advis*) NEAR4 (fee or retainer or salary or bonus)"),
                 "spanNear([spanNear([SpanMultiTermQueryWrapper(all:consult*), SpanMultiTermQueryWrapper(all:advis*)], 4, false), spanOr([all:fee, all:retainer, all:salary, all:bonus])], 4, false)",
                 SpanNearQuery.class);
+    }
 
+    public void testModifiersOnGroupedDisjunctions() throws Exception {
         // #375
         assertQueryEquals(
                 req("defType", "aqp", "q",
@@ -1869,16 +2028,19 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "+title:xxx +(-title:foo title:bar)", BooleanQuery.class);
 
         // TO FINISH, it will cause build failure
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx -title:(foo bar)"), 
-//        "+title:xxx -title:foo -title:bar",
-//        BooleanQuery.class);
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(foo bar)"), 
-//        "+title:xxx +title:foo +title:bar",
-//        BooleanQuery.class);
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(-foo bar)"), 
-//        "+title:xxx -title:foo +title:bar",
-//        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx -title:(foo bar)"),
+        //        "+title:xxx -title:foo -title:bar",
+        //        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(foo bar)"),
+        //        "+title:xxx +title:foo +title:bar",
+        //        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(-foo bar)"),
+        //        "+title:xxx -title:foo +title:bar",
+        //        BooleanQuery.class);
 
+    }
+
+    public void testAuthorRegularExpressionsMatchWholeNormalizedName() {
         assertU(adoc("id", "57", "bibcode", "b57", "author", "Kurtz, M.", "author", "Foo, Bar"));
         assertU(adoc("id", "58", "bibcode", "b58", "author", "Kurtz, M J", "author", "Foo, Bar"));
         assertU(adoc("id", "59", "bibcode", "b59", "author", "Mason, James Paul"));
@@ -1894,7 +2056,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQ(req("q", "author:/mason, james paul/"), "//*[@numFound='1']");
         assertQ(req("q", "author:/mason, j[^ ]+/"), "//*[@numFound='0']");
         assertQ(req("q", "author:/mason, p[^ ]+/"), "//*[@numFound='0']");
+    }
 
+    public void testRegularExpressionFieldSelection() throws Exception {
         // this is treated as regex, but because it is unfielded search
         // it ends up in the unfielded_search field. Feature or a bug?
         assertQueryEquals(req("defType", "aqp", "q", "/^Kurtz, M./"), "unfielded_search:/^Kurtz, M./",
@@ -1907,9 +2071,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "author:(/kurtz, m.*/)"), "author:/kurtz, m.*/",
                 RegexpQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "abstract:/nas[^ ]+/"), "abstract:/nas[^ ]+/", RegexpQuery.class);
+    }
 
-        // NEAR queries are little bit too crazy and will need taming
-        // and *more* unittest examples
+    public void testNearSupportsAuthorVariantsAndBoostedPhrases() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:(accomazzi NEAR5 kurtz)"),
                 "spanNear([spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), "
                         + "spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)])], 5, false)",
@@ -1921,18 +2085,16 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "\"NASA grant\"~3^0.9 NEAR N*"),
                 "spanNear([PayloadScoreQuery(spanNear([all:acr::nasa, all:grant], 3, true), function: ConstantPayloadFunction, includeSpanScore: true), SpanMultiTermQueryWrapper(all:n*)], 5, false)",
                 SpanNearQuery.class);
+    }
 
-        // identifiers
+    public void testIdentifierEllipsisNormalization() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "identifier:2011A&A...536A..89G"),
                 "identifier:2011a&a...536a..89g", TermQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "identifier:2011A&A" + "\u2026" + "536A..89G"),
                 "identifier:2011a&a...536a..89g", TermQuery.class);
+    }
 
-        /*
-         * translation of the fields (on the fly)
-         */
-
-        // field_map is set to translate arxiv->identifier
+    public void testArxivFieldAlias() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "arxiv:1002.1524"), "identifier:1002.1524", TermQuery.class);
         assertQueryParseException(req("defType", "aqp", "q", "arxivvvv:1002.1524"));
 

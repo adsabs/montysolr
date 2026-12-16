@@ -33,7 +33,7 @@ public class AqpFIELDProcessor extends QueryNodeProcessorImpl implements
                 return node.getChildren().get(0);
             }
 
-            String field = getFieldValue(node);
+            String field = AqpUtils.getFirstChildInputString(node);
             node = node.getChildren().get(node.getChildren().size() - 1);
             if (field != null) {
                 AqpUtils.applyFieldToAllChildren(EscapeQuerySyntaxImpl.discardEscapeChar(field)
@@ -53,14 +53,4 @@ public class AqpFIELDProcessor extends QueryNodeProcessorImpl implements
             throws QueryNodeException {
         return children;
     }
-
-    private String getFieldValue(QueryNode fieldNode) throws QueryNodeException {
-
-        if (fieldNode != null && fieldNode.getChildren() != null) {
-            return ((AqpANTLRNode) fieldNode.getChildren().get(0)).getTokenInput();
-        }
-        return null;
-    }
-
-
 }

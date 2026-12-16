@@ -3,7 +3,10 @@ package org.adsabs;
 import org.apache.lucene.tests.util.LuceneTestCase;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.DataFormatException;
+import java.util.zip.InflaterInputStream;
 
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -44,6 +47,70 @@ public class TestInvenioBitSet extends LuceneTestCase {
 
         assertEquals("eJxLYsAPBAAM0wBz", res.toBase64());
 
+    }
+
+    public void testInitialCapacityUsesTheRawByteExtentBeforeDecoding() {
+        assertEquals(0, InvenioBitSet.initialCapacityForRawBytes(null));
+        assertEquals(0, InvenioBitSet.initialCapacityForRawBytes(new byte[0]));
+        assertEquals(17 * Byte.SIZE, InvenioBitSet.initialCapacityForRawBytes(new byte[17]));
+    }
+
+    public void testRawBitmapRejectsAnAbsentMaskRatherThanAcceptingItAsEmpty() {
+        expectThrows(NullPointerException.class, () -> new InvenioBitSet((byte[]) null));
+    }
+
+    public void testRawBitmapReservesTheWholeMaskEvenWhenTheLastWordsAreZero() {
+        byte[] mask = new byte[17];
+        mask[0] = 2;
+        var bitmap = new InvenioBitSet(mask);
+
+        assertTrue(bitmap.get(1));
+        assertEquals(1, bitmap.cardinality());
+        assertTrue(
+                "space must be reserved for all input bytes",
+                bitmap.size() >= mask.length * Byte.SIZE);
+    }
+
+    public void testHexadecimalWireDiagnosticsPreserveEveryUnsignedByte() throws Exception {
+        byte[] bytes = {0x00, 0x07, 0x10, (byte) 0x80, (byte) 0xff};
+        assertEquals("00071080ff", InvenioBitSet.getHexString(bytes));
+        assertEquals("", InvenioBitSet.getHexString(new byte[0]));
+    }
+
+    public void testTruncatedCompressedPayloadDoesNotBecomeAPartialBitset() throws Exception {
+        var source = new InvenioBitSet();
+        source.set(7);
+        source.set(641);
+        byte[] complete = source.fastDump();
+        assertEquals(source, InvenioBitSet.fastLoad(complete));
+        expectThrows(
+                IOException.class,
+                () -> InvenioBitSet.fastLoad(Arrays.copyOf(complete, complete.length - 2)));
+    }
+
+    public void testReadingCompressedBitmapClosesItsDecoder() throws Exception {
+        var bitmap = new InvenioBitSet();
+        bitmap.set(1);
+        bitmap.set(15);
+        var decoder = new AtomicReference<InflaterInputStream>();
+
+        try {
+            byte[] raw =
+                    InvenioBitSet.decompress(
+                            bitmap.fastDump(),
+                            bytes -> {
+                                var stream = new InflaterInputStream(bytes);
+                                decoder.set(stream);
+                                return stream;
+                            });
+
+            assertArrayEquals(new byte[] {0x02, (byte) 0x80}, raw);
+            expectThrows(IOException.class, decoder.get()::available);
+        } finally {
+            if (decoder.get() != null) {
+                decoder.get().close();
+            }
+        }
     }
 
     private void check(InvenioBitSet res, int... expected) {

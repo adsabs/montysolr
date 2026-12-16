@@ -476,8 +476,8 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         return node;
 
     }
-    private List<IndexTokenPosition> getIndexTokenPositions(String field,
-            String text) throws IOException {
+
+    List<IndexTokenPosition> getIndexTokenPositions(String field, String text) throws IOException {
         String key = field + "\u0000" + text;
         List<IndexTokenPosition> cached = indexPositionCache.get(key);
         if (cached != null) {
@@ -530,9 +530,13 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         }
     }
 
-
-    private int getMultiTokenSize(String term, int positionLength, int offsetStart,
-            int offsetEnd, int queryStart, String sourceText) {
+    int getMultiTokenSize(
+            String term,
+            int positionLength,
+            int offsetStart,
+            int offsetEnd,
+            int queryStart,
+            String sourceText) {
         if (term == null) {
             return 0;
         }
@@ -569,8 +573,14 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         }
         return runs;
     }
-    private boolean isRawMultiTokenAlias(String term, int positionLength,
-            int offsetStart, int offsetEnd, int queryStart, String sourceText,
+
+    boolean isRawMultiTokenAlias(
+            String term,
+            int positionLength,
+            int offsetStart,
+            int offsetEnd,
+            int queryStart,
+            String sourceText,
             String tokenType) {
         if (term == null || offsetStart < queryStart || offsetEnd < offsetStart) {
             return false;
@@ -599,8 +609,8 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         // Keep an index-normalized raw path for that equal-width case too.
         return sourceWordRuns > 0 && sourceWordRuns <= outputWordRuns;
     }
-    private String getSourceText(int offsetStart, int offsetEnd, int queryStart,
-            String sourceText) {
+
+    String getSourceText(int offsetStart, int offsetEnd, int queryStart, String sourceText) {
         if (offsetStart < queryStart || offsetEnd < offsetStart) {
             return null;
         }
@@ -609,8 +619,9 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         return sourceEnd >= sourceStart ? sourceText.substring(sourceStart, sourceEnd) : null;
     }
 
-    private void appendOmittedSourceNodes(QueryNode phrase, QueryNode sourceNode,
-            String field, String text, int queryStart) throws QueryNodeException {
+    void appendOmittedSourceNodes(
+            QueryNode phrase, QueryNode sourceNode, String field, String text, int queryStart)
+            throws QueryNodeException {
         if (!(sourceNode instanceof QuotedFieldQueryNode)) {
             return;
         }

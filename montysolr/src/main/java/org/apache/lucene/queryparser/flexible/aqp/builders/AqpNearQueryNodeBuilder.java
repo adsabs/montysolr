@@ -185,8 +185,7 @@ public class AqpNearQueryNodeBuilder implements QueryBuilder {
                 "NEAR operands do not share a concrete field: " + nearNode));
     }
 
-    private Query buildSpanNear(List<Query> queries, AqpNearQueryNode nearNode)
-            throws QueryNodeException {
+    Query buildSpanNear(List<Query> queries, AqpNearQueryNode nearNode) throws QueryNodeException {
         if (queries.isEmpty()) {
             return new MatchNoDocsQuery();
         }
@@ -197,10 +196,10 @@ public class AqpNearQueryNodeBuilder implements QueryBuilder {
         SpanQuery[] clauses = new SpanQuery[queries.size()];
         for (int i = 0; i < queries.size(); i++) {
             Query query = queries.get(i);
-            float boost = query instanceof BoostQuery
-                    ? ((BoostQuery) query).getBoost() : 1.0f;
-            clauses[i] = converter.getSpanQuery(new SpanConverterContainer(
-                    query, nearNode.getSlop(), nearNode.getInOrder(), boost));
+            clauses[i] =
+                    converter.getSpanQuery(
+                            new SpanConverterContainer(
+                                    query, nearNode.getSlop(), nearNode.getInOrder()));
         }
 
         int[] rawGaps = (int[]) nearNode.getTag(
@@ -287,13 +286,9 @@ public class AqpNearQueryNodeBuilder implements QueryBuilder {
             return new DisjunctionMaxQuery(restricted,
                     disjunction.getTieBreakerMultiplier());
         }
-        if (query instanceof SpanNearQuery) {
-            Set<String> fields = fieldsOf(query);
-            return fields.size() == 1 && fields.contains(field) ? query : null;
-        }
         if (query instanceof BooleanQuery booleanQuery) {
             BooleanQuery.Builder restricted = new BooleanQuery.Builder();
-            int retained = 0;
+            boolean retainedAny = false;
             int retainedShould = 0;
             for (BooleanClause clause : booleanQuery.clauses()) {
                 Query selected = restrictToField(clause.getQuery(), field);
@@ -306,13 +301,12 @@ public class AqpNearQueryNodeBuilder implements QueryBuilder {
                     continue;
                 }
                 restricted.add(selected, clause.getOccur());
-                retained++;
+                retainedAny = true;
                 if (clause.getOccur() == BooleanClause.Occur.SHOULD) {
                     retainedShould++;
                 }
             }
-            if (retained == 0
-                    || booleanQuery.getMinimumNumberShouldMatch() > retainedShould) {
+            if (!retainedAny || booleanQuery.getMinimumNumberShouldMatch() > retainedShould) {
                 return null;
             }
             restricted.setMinimumNumberShouldMatch(

@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.BitSet;
+import java.util.function.Function;
 import java.util.zip.DataFormatException;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -31,8 +32,12 @@ public class InvenioBitSet extends BitSet {
      * @param bytes byte array
      */
     public InvenioBitSet(byte[] bytes) {
-        super(bytes == null ? 0 : bytes.length * 8);
+        super(initialCapacityForRawBytes(bytes));
         load(this, bytes);
+    }
+
+    static int initialCapacityForRawBytes(byte[] bytes) {
+        return bytes == null ? 0 : bytes.length * 8;
     }
 
     /**
@@ -56,7 +61,7 @@ public class InvenioBitSet extends BitSet {
     public static InvenioBitSet fastLoad(byte[] input) throws DataFormatException, IOException {
         InvenioBitSet bitSet = new InvenioBitSet();
 
-        byte[] result = decompress(input);
+        byte[] result = decompress(input, InflaterInputStream::new);
 
         load(bitSet, result);
 
@@ -84,9 +89,10 @@ public class InvenioBitSet extends BitSet {
         return baos.toByteArray();
     }
 
-    private static byte[] decompress(byte[] data) throws IOException {
+    static byte[] decompress(byte[] data, Function<ByteArrayInputStream, InflaterInputStream> open)
+            throws IOException {
         ByteArrayInputStream bais = new ByteArrayInputStream(data);
-        InflaterInputStream zipStream = new InflaterInputStream(bais);
+        InflaterInputStream zipStream = open.apply(bais);
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
         byte[] buffer = new byte[1024];

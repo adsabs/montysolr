@@ -218,7 +218,7 @@ public final class AuthorCreateQueryVariationsFilter extends TokenFilter {
         origAuthorName = null;
     }
 
-    private List<int[]> comb(int... items) {
+    List<int[]> comb(int... items) {
         ArrayList<int[]> comb = new ArrayList<int[]>();
         Arrays.sort(items);
         for (int k = 1; k <= items.length; k++) {

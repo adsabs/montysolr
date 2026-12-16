@@ -15,6 +15,7 @@ import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.search.CitationCache;
 import org.apache.solr.search.SolrIndexSearcher;
 import org.junit.BeforeClass;
+import org.junit.Test;
 
 import java.io.IOException;
 import java.util.*;
@@ -111,26 +112,9 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         return data;
     }
 
-
-    public void testCitesCollector() throws Exception {
-
-        int maxHits = 1000;
-        int maxHitsFound = Float.valueOf(maxHits * 0.3f).intValue();
-        createRandomDocs(0, Float.valueOf(maxHits * 0.4f).intValue());
-        assertU(commit("waitSearcher", "true")); // closes the writer, create a new segment
-
-        createRandomDocs(Float.valueOf(maxHits * 0.3f).intValue(), Float.valueOf(maxHits * 0.7f).intValue());
-        assertU(commit("waitSearcher", "true")); // closes the writer, create a new segment
-
-        createRandomDocs(Float.valueOf(maxHits * 0.71f).intValue(), Float.valueOf(maxHits * 1.0f).intValue());
-        assertU(commit("waitSearcher", "true")); // closes the writer, create a new segment
-
-        createRandomDocs(0, Float.valueOf(maxHits * 0.2f).intValue());
-        assertU(commit("waitSearcher", "true")); // closes the writer, create a new segment
-
-        // get the cache
-        tempReq = req("test");
-        SolrIndexSearcher searcher = tempReq.getSearcher();
+    @Test
+    public void testCitationCacheWrappersMatchIndex() throws Exception {
+        SolrIndexSearcher searcher = createCitationTestSearcher();
 
         final CitationCache cache = (CitationCache) searcher.getCache("citations-cache-from-references");
         assert cache != null;
@@ -141,8 +125,6 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         @SuppressWarnings("rawtypes")
         SolrCacheWrapper referencesWrapper = new SolrCacheWrapper.ReferencesCache(cache);
 
-
-        // invert ourselves - this is what we expect to find
         HashMap<Integer, int[]> references = reconstructCitationCache(searcher);
         HashMap<Integer, int[]> citations = invert(references);
 
@@ -171,65 +153,135 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
                 assertEquals(docid + " produced diff cache results", a, b);
             }
         }
+    }
 
-        // to collect the measurements data
-        Map<Integer, Integer> histogram = new HashMap<Integer, Integer>();
+    @Test
+    public void testCitesCollectorsMatchReferences() throws Exception {
+        int maxHits = 1000;
+        int maxHitsFound = Float.valueOf(maxHits * 0.3f).intValue();
+        SolrIndexSearcher searcher = createCitationTestSearcher();
 
-        SecondOrderCollectorCites coll = new SecondOrderCollectorCites(referencesWrapper, new String[]{"reference"});
+        final CitationCache cache =
+                (CitationCache) searcher.getCache("citations-cache-from-references");
+        assert cache != null;
+
+        @SuppressWarnings("rawtypes")
+        SolrCacheWrapper referencesWrapper = new SolrCacheWrapper.ReferencesCache(cache);
+        HashMap<Integer, int[]> references = reconstructCitationCache(searcher);
+
+        SecondOrderCollectorCites coll =
+                new SecondOrderCollectorCites(referencesWrapper, new String[] {"reference"});
         coll.searcherInitialization(searcher, null);
-
-
-        // run 2nd order through the whole index (no IO error should happen)
         searcher.search(new SecondOrderQuery(new MatchAllDocsQuery(), coll), 10);
 
-
-        ScoreDoc[] hits;
         for (Integer i = 0; i < maxHits; i++) {
-
-            // int field types must be searched with bytes value (not strings)
-            BytesRefBuilder br = new BytesRefBuilder();
-            LegacyNumericUtils.intToPrefixCoded(i, 0, br);
-
+            BytesRefBuilder br = numericId(i);
             ScoreDoc[] doc = searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000).scoreDocs;
 
-            if (doc.length == 0) // that's ok, some docs are missing
-                continue;
+            if (doc.length == 0) continue;
+
+            int docid = doc[0].doc;
+            if (debug)
+                System.out.println(i + " cites : " + join(references.get(docid)) + " -> " + join(referencesWrapper.getLuceneDocIds(docid)));
+
+            ScoreDoc[] hits =
+                    searcher.search(
+                                    new SecondOrderQuery(
+                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            new SecondOrderCollectorCites(
+                                                    referencesWrapper, new String[] {"reference"})),
+                                    maxHitsFound)
+                            .scoreDocs;
+            hitsEquals(docid, references, hits);
+
+            hits =
+                    searcher.search(
+                                    new SecondOrderQuery(
+                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            new SecondOrderCollectorCitesRAM(referencesWrapper),
+                                            false),
+                                    maxHitsFound)
+                            .scoreDocs;
+            hitsEquals(docid, references, hits);
+        }
+    }
+
+    @Test
+    public void testCitedByCollectorMatchesCitations() throws Exception {
+        int maxHits = 1000;
+        int maxHitsFound = Float.valueOf(maxHits * 0.3f).intValue();
+        SolrIndexSearcher searcher = createCitationTestSearcher();
+
+        final CitationCache cache =
+                (CitationCache) searcher.getCache("citations-cache-from-references");
+        assert cache != null;
+
+        @SuppressWarnings("rawtypes")
+        SolrCacheWrapper citationsWrapper = new SolrCacheWrapper.CitationsCache(cache);
+        HashMap<Integer, int[]> references = reconstructCitationCache(searcher);
+        HashMap<Integer, int[]> citations = invert(references);
+
+        for (Integer i = 0; i < maxHits; i++) {
+            BytesRefBuilder br = numericId(i);
+            ScoreDoc[] doc =
+                    searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000)
+                            .scoreDocs;
+
+            if (doc.length == 0) continue;
+
+            int docid = doc[0].doc;
+            if (debug)
+                System.out.println(i + " cited-by : " + join(citations.get(docid)) + " -> " + join(citationsWrapper.getLuceneDocIds(docid)));
+
+            ScoreDoc[] hits =
+                    searcher.search(
+                                    new SecondOrderQuery(
+                                            new TermQuery(new Term("id", br.get().utf8ToString())),
+                                            new SecondOrderCollectorCitedBy(citationsWrapper),
+                                            false),
+                                    maxHitsFound)
+                            .scoreDocs;
+            hitsEquals(docid, citations, hits);
+        }
+    }
+
+    @Test
+    public void testCitedByQueryMatchesReferenceAndYearQuery() throws Exception {
+        int maxHits = 1000;
+        int maxHitsFound = Float.valueOf(maxHits * 0.3f).intValue();
+        SolrIndexSearcher searcher = createCitationTestSearcher();
+
+        final CitationCache cache =
+                (CitationCache) searcher.getCache("citations-cache-from-references");
+        assert cache != null;
+
+        @SuppressWarnings("rawtypes")
+        SolrCacheWrapper citationsWrapper = new SolrCacheWrapper.CitationsCache(cache);
+
+        for (Integer i = 0; i < maxHits; i++) {
+            BytesRefBuilder br = numericId(i);
+            ScoreDoc[] doc =
+                    searcher.search(new TermQuery(new Term("id", br.get().utf8ToString())), 1000)
+                            .scoreDocs;
+
+            if (doc.length == 0) continue;
 
             Document document = searcher.getIndexReader().document(doc[0].doc);
             assertEquals("Not found : " + i, 1, doc.length);
-            int docid = doc[0].doc;
 
-            // references(id:X)
-            if (debug)
-                System.out.println(i + " cites : " + join(references.get(docid)) + " -> " + join(referencesWrapper.getLuceneDocIds(docid)));
-            hits = searcher.search(new SecondOrderQuery(new TermQuery(new Term("id", br.get().utf8ToString())),
-                    new SecondOrderCollectorCites(referencesWrapper, new String[]{"reference"})), maxHitsFound).scoreDocs;
-            hitsEquals(docid, references, hits);
-            hits = searcher.search(new SecondOrderQuery(new TermQuery(new Term("id", br.get().utf8ToString())),
-                    new SecondOrderCollectorCitesRAM(referencesWrapper), false), maxHitsFound).scoreDocs;
-            hitsEquals(docid, references, hits);
-
-            // citations(id:X)
-            if (debug)
-                System.out.println(i + " cited-by : " + join(citations.get(docid)) + " -> " + join(citationsWrapper.getLuceneDocIds(docid)));
-            hits = searcher.search(new SecondOrderQuery(new TermQuery(new Term("id", br.get().utf8ToString())),
-                    new SecondOrderCollectorCitedBy(citationsWrapper), false), maxHitsFound).scoreDocs;
-            hitsEquals(docid, citations, hits);
-
-            if (!histogram.containsKey(hits.length)) {
-                histogram.put(hits.length, 0);
-            }
-            histogram.put(hits.length, histogram.get(hits.length) + 1);
-
-            // reference:X + year:195
             Builder builder = new BooleanQuery.Builder();
             builder.add(new BooleanClause(new TermQuery(new Term("reference", document.get("bibcode"))), Occur.MUST));
             builder.add(new BooleanClause(new TermQuery(new Term("year", "1995")), Occur.MUST));
             Query expected = builder.build();
 
             builder = new BooleanQuery.Builder();
-            builder.add(new BooleanClause(new SecondOrderQuery(new TermQuery(new Term("id", br.get().utf8ToString())),
-                    new SecondOrderCollectorCitedBy(citationsWrapper), false), Occur.MUST));
+            builder.add(
+                    new BooleanClause(
+                            new SecondOrderQuery(
+                                    new TermQuery(new Term("id", br.get().utf8ToString())),
+                                    new SecondOrderCollectorCitedBy(citationsWrapper),
+                                    false),
+                            Occur.MUST));
             builder.add(new BooleanClause(new TermQuery(new Term("year", "1995")), Occur.MUST));
             Query seeked = builder.build();
 
@@ -243,20 +295,34 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
                 prn(hitsB);
             }
             assertScoreDocsEqual(hitsA, hitsB);
-
-            if (i % 5000 == 0 && debug) {
-                System.out.println("Done: " + i);
-            }
         }
+    }
 
+    private SolrIndexSearcher createCitationTestSearcher() throws Exception {
+        int maxHits = 1000;
+        createRandomDocs(0, Float.valueOf(maxHits * 0.4f).intValue());
+        assertU(commit("waitSearcher", "true"));
 
-        int sum = 0;
-        for (Entry<Integer, Integer> x : histogram.entrySet()) {
-            if (debug) System.out.println(x.getKey() + " : " + x.getValue());
-            sum += x.getValue();
-        }
-        if (debug) System.out.println(sum);
+        createRandomDocs(
+                Float.valueOf(maxHits * 0.3f).intValue(), Float.valueOf(maxHits * 0.7f).intValue());
+        assertU(commit("waitSearcher", "true"));
 
+        createRandomDocs(
+                Float.valueOf(maxHits * 0.71f).intValue(),
+                Float.valueOf(maxHits * 1.0f).intValue());
+        assertU(commit("waitSearcher", "true"));
+
+        createRandomDocs(0, Float.valueOf(maxHits * 0.2f).intValue());
+        assertU(commit("waitSearcher", "true"));
+
+        tempReq = req("test");
+        return tempReq.getSearcher();
+    }
+
+    private BytesRefBuilder numericId(int id) {
+        BytesRefBuilder br = new BytesRefBuilder();
+        LegacyNumericUtils.intToPrefixCoded(id, 0, br);
+        return br;
     }
 
     private void assertScoreDocsEqual(ScoreDoc[] a, ScoreDoc[] b) {
@@ -265,7 +331,7 @@ public class TestCitationsSearch extends MontySolrAbstractTestCase {
         for (ScoreDoc d : a) {
             hitsA.add(d.doc);
         }
-        for (ScoreDoc d : a) {
+        for (ScoreDoc d : b) {
             hitsB.add(d.doc);
         }
         assertEquals(hitsA, hitsB);

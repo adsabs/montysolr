@@ -118,8 +118,12 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
 
     @Override
     public void tearDown() throws Exception {
-        super.tearDown();
-
+        try {
+            assertU(delQ("*:*"));
+            assertU(commit("waitSearcher", "true"));
+        } finally {
+            super.tearDown();
+        }
     }
 
 
@@ -235,35 +239,27 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
     }
 
     @Test
-    public void test() throws Exception {
-
-        SolrQueryRequest r = req("test");
-        SolrIndexSearcher searcher = r.getSearcher();
-
-
-        String cacheName;
-
-        if (random().nextInt(2) == 0) {
-            cacheName = "citations-cache-from-citations";
-        } else {
-            cacheName = "citations-cache-from-references";
-        }
-
-
-        System.out.println("We are testing: " + cacheName);
-
+    public void testCacheIdentityAndBibcodeMapping() throws Exception {
+        SolrQueryRequest request = req("test");
         try {
-
-
+            SolrIndexSearcher searcher = request.getSearcher();
+            String cacheName = randomCacheName();
             SolrCache cache2 = searcher.getCache(cacheName);
-            CitationLRUCache cache = (CitationLRUCache) searcher.getCache(cacheName);
-            //printCache(cache);
+            CitationLRUCache cache = citationCache(searcher, cacheName);
 
             assertEquals(cache, cache2);
             assertSame(cache, cache2);
 
-            //printCache(cache);
-            // test ID mapping function
+            assertEquals(CitationLRUCache.class.getName(), cache.getName());
+            assertTrue(cache.getDescription().contains("maxSize=1024"));
+            assertTrue(cache.getSource().contains("LRUCache.java"));
+            String expectedIdentifierString =
+                    cacheName.contains("from-references")
+                            ? "CitationLRUCache(idfields:[bibcode, alternate_bibcode], valfields:[reference])"
+                            : "CitationLRUCache(idfields:[bibcode, alternate_bibcode])";
+            assertEquals(expectedIdentifierString, cache.identifierString());
+            assertEquals(cache.size(), cache.getStatistics().get("size"));
+
             assertEquals(0, cache.get("b0"));
             assertEquals(1, cache.get("b1"));
             assertEquals(2, cache.get("b2"));
@@ -278,10 +274,18 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
             assertEquals(8, cache.get("b8"));
             assertEquals(9, cache.get("b9"));
             assertEquals(10, cache.get("b10"));
+        } finally {
+            request.close();
+        }
+    }
 
-            // test references
+    @Test
+    public void testReferencesByDocIdAndBibcode() throws Exception {
+        SolrQueryRequest request = req("test");
+        try {
+            CitationLRUCache cache = citationCache(request.getSearcher(), randomCacheName());
 
-            compare("References", new int[]{3, 4, 2}, cache.getReferences(0)); // the order seems to be lexicographic (as the tokens were indexed)
+            compare("References", new int[] {3, 4, 2}, cache.getReferences(0));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(1));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(2));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(3));
@@ -289,11 +293,11 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
             compare("References", new int[]{3, 4, 2}, cache.getReferences(5));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(6));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(7));
-            compare("References", new int[]{4, 2, 2}, cache.getReferences(8)); // note the duplicate
+            compare("References", new int[] {4, 2, 2}, cache.getReferences(8));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(9));
             compare("References", new int[]{2, 3, 4}, cache.getReferences(10));
 
-            compare("References", new int[]{3, 4, 2}, cache.getReferences("b0")); // the order seems to be lexicographic (as the tokens were indexed)
+            compare("References", new int[] {3, 4, 2}, cache.getReferences("b0"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("b1"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("x2"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("x22"));
@@ -303,15 +307,26 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
             compare("References", new int[]{3, 4, 2}, cache.getReferences("x5"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("b6"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("b7"));
-            compare("References", new int[]{4, 2, 2}, cache.getReferences("b8")); // note the duplicate
+            compare("References", new int[] {4, 2, 2}, cache.getReferences("b8"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("b9"));
             compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
+        } finally {
+            request.close();
+        }
+    }
 
+    @Test
+    public void testCitationsByDocIdAndBibcode() throws Exception {
+        SolrQueryRequest request = req("test");
+        try {
+            CitationLRUCache cache = citationCache(request.getSearcher(), randomCacheName());
 
-            // test citations
             compare("Citations", null, cache.getCitations(0));
             compare("Citations", null, cache.getCitations(1));
-            compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10}, cache.getCitations(2)); // note the duplicate
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10},
+                    cache.getCitations(2));
             compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 10}, cache.getCitations(3));
             compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, cache.getCitations(4));
             compare("Citations", null, cache.getCitations(5));
@@ -322,9 +337,18 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
 
             compare("Citations", null, cache.getCitations("b0"));
             compare("Citations", null, cache.getCitations("b1"));
-            compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10}, cache.getCitations("b2")); // note the duplicate
-            compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10}, cache.getCitations("x2")); // note the duplicate
-            compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10}, cache.getCitations("x22")); // note the duplicate
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10},
+                    cache.getCitations("b2"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10},
+                    cache.getCitations("x2"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10},
+                    cache.getCitations("x22"));
             compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 10}, cache.getCitations("b3"));
             compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, cache.getCitations("b4"));
             compare("Citations", null, cache.getCitations("b5"));
@@ -334,284 +358,98 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
             compare("Citations", null, cache.getCitations("b8"));
             compare("Citations", null, cache.getCitations("b9"));
             compare("Citations", null, cache.getCitations("b10"));
+        } finally {
+            request.close();
+        }
+    }
 
+    @Test
+    public void testBibcodeReplacementLifecycle() throws Exception {
+        String cacheName = randomCacheName();
+        SolrQueryRequest request = req("test");
+        try {
+            CitationLRUCache cache = citationCache(request.getSearcher(), cacheName);
 
-
-            /*
-             * this will delete the old document (recid=10) and create a new one (recid=11)
-             */
             assertU(adoc("id", "10", "bibcode", "b10",
                     "reference", "b2", "reference", "b3", "reference", "b4", "reference", "b44"));
             assertU(commit());
+            request.close();
+            request = req("test");
+            cache = citationCache(request.getSearcher(), cacheName);
+            assertReplacedBibcodePresent(cache);
 
-            r.close();
-            r = req("test");
-            searcher = r.getSearcher();
-            cache = (CitationLRUCache) searcher.getCache(cacheName);
-
-
-            //printCache(cache);
-
-            assertNull(cache.get(10));
-            assertEquals(11, cache.get("b10"));
-
-            if (cacheName.contains("from-references")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences(11));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10")); // b44 cannot be resolved
-                compare("Citations", null, cache.getCitations(11));
-
-            } else if (cacheName.contains("from-citations")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences(11));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-                compare("Citations", null, cache.getCitations(11));
-
-            }
-
-
-
-            /*
-             * Replace one doc (change its id)
-             *
-             * this, however, keeps the old document and just deletes
-             * the field - recycling the docid (wtf?!)
-             */
-
-            assertU(adoc("id", "10",
-                    "reference", "b2", "reference", "b3", "reference", "b4", "reference", "b44"
-            ));
+            assertU(
+                    adoc(
+                            "id",
+                            "10",
+                            "reference",
+                            "b2",
+                            "reference",
+                            "b3",
+                            "reference",
+                            "b4",
+                            "reference",
+                            "b44"));
             assertU(commit());
-            //System.out.println(h.query(req("q", "*:*", "indent", "true", "wt", "json", "rows", "20", "fl", "[docid],*")));
-
-
-            r.close();
-            r = req("test");
-            searcher = r.getSearcher();
-            cache = (CitationLRUCache) searcher.getCache(cacheName);
-
-            //printCache(cache);
-
-
-
-            /*
-             * this might seem confusing, but it is OK, the citation cache for 'b10'
-             * cannot be retrieved, because 'b10' key is not in the cache; however
-             * its recid (11) will be present in the *derived* reference structures,
-             * because for multi-valued terms, we are reading all terms, and for each
-             * term all documents that contain them and thus the recid 11 makes its
-             * way into citations (when inferred from refernces) BUT IT DOES NOT make
-             * it when inferred from citations (because b2,b3,b4 are citing b10 and
-             * that doesn't make it; hence no references can be inferred from nonexisting
-             * doc)
-             *
-             * note: i could check for the existence of the document id, but that would
-             * add additional cost and it is not necessary (i think)
-             */
-            assertNull(cache.get(10));
-            assertNull(cache.get(11));
-            assertNull(cache.get("b10"));
-            assertNull(cache.get("b11"));
-
-
-            if (cacheName.contains("from-references")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", null, cache.getReferences("b10"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences(11)); // b44 cannot be resolved
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-                compare("Citations", null, cache.getCitations(11));
-
-            } else if (cacheName.contains("from-citations")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", null, cache.getReferences("b10"));
-
-                compare("Citations", new int[]{0, 1, 3, 4, 5, 6, 7, 8, 9, 2, 8}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 3, 4, 5, 6, 7, 9, 2}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 3, 4, 5, 6, 7, 8, 9, 2}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-                compare("Citations", null, cache.getReferences(11));
-
-            }
-
-
-
-            /*
-             * Add b10 again
-             */
+            request.close();
+            request = req("test");
+            cache = citationCache(request.getSearcher(), cacheName);
+            assertBibcodeRemoved(cache, cacheName);
 
             assertU(adoc("id", "10", "bibcode", "b10",
                     "reference", "b2", "reference", "b3", "reference", "b4", "reference", "b444"));
             assertU(commit());
+            request.close();
+            request = req("test");
+            cache = citationCache(request.getSearcher(), cacheName);
+            assertBibcodeRestored(cache);
+        } finally {
+            request.close();
+        }
+    }
 
-            r.close();
-            r = req("test");
-            searcher = r.getSearcher();
-            cache = (CitationLRUCache) searcher.getCache(cacheName);
+    @Test
+    public void testDeletedAndRestoredDocumentsWithReferenceCache() throws Exception {
+        assertDeletedAndRestoredDocuments("citations-cache-from-references");
+    }
 
-            //printCache(cache);
+    @Test
+    public void testDeletedAndRestoredDocumentsWithCitationCache() throws Exception {
+        assertDeletedAndRestoredDocuments("citations-cache-from-citations");
+    }
 
-            assertNull(cache.get(10));
-            assertEquals(11, cache.get("b10"));
+    private void assertDeletedAndRestoredDocuments(String cacheName) throws Exception {
+        // Move b10 out of b9's segment so deleting b9 removes that segment.
+        assertU(
+                adoc(
+                        "id",
+                        "10",
+                        "bibcode",
+                        "b10",
+                        "reference",
+                        "b2",
+                        "reference",
+                        "b3",
+                        "reference",
+                        "b4"));
+        assertU(commit("waitSearcher", "true"));
+        assertU(delQ("id:8 OR id:9"));
+        assertU(commit("waitSearcher", "true"));
 
-            if (cacheName.contains("from-references")) {
+        SolrQueryRequest request = req("test");
+        try {
+            CitationLRUCache cache = citationCache(request.getSearcher(), cacheName);
+            assertDocumentsDeleted(cache, cacheName);
 
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences(11));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-                compare("Citations", null, cache.getCitations(11));
-
-            } else if (cacheName.contains("from-citations")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b3"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b4"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences(11));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-                compare("Citations", null, cache.getCitations(11));
-
-            }
-
-
-            /*
-             * Delete two docs
-             *
-             * The WEIRD thing is that the last document (b10) has docid=9
-             * as if the segments were automatically merged (and deleted
-             * docs removed)
-             */
-
-            assertU(delQ("id:8 OR id:9"));
-            assertU(commit());
-
-            r.close();
-            r = req("test");
-            searcher = r.getSearcher();
-            cache = (CitationLRUCache) searcher.getCache(cacheName);
-
-
-            //printCache(cache);
-
-            assertNull(cache.get("b8"));
-            assertNull(cache.get("b9"));
-            assertEquals(9, cache.get("b10"));
-
-
-            if (cacheName.contains("from-references")) {
-
-                compare("References", null, cache.getReferences("b8"));
-                compare("References", null, cache.getReferences("b9"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-
-            } else if (cacheName.contains("from-citations")) {
-
-                compare("References", null, cache.getReferences("b8"));
-                compare("References", null, cache.getReferences("b9"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-
-                compare("Citations", new int[]{0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b3"));
-                compare("Citations", new int[]{0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b4"));
-                compare("Citations", null, cache.getCitations("b10"));
-
-            }
-
-
-
-
-            /*
-             * Add 8, 9 again
-             */
             assertU(adoc("id", "8", "bibcode", "b8",
                     "reference", "x2", "reference", "x22", "reference", "b4"));
             assertU(adoc("id", "9", "bibcode", "b9",
                     "reference", "b2", "reference", "b3", "reference", "b4", "reference", "b44"));
             assertU(commit());
-            //System.out.println(h.query(req("q", "*:*", "indent", "true", "wt", "json", "rows", "20", "fl", "[docid],*")));
-
-
-            r.close();
-            r = req("test");
-            searcher = r.getSearcher();
-            cache = (CitationLRUCache) searcher.getCache(cacheName);
-
-            //printCache(cache);
-
-            assertEquals(10, cache.get("b8"));
-            assertEquals(11, cache.get("b9"));
-            assertEquals(9, cache.get("b10"));
-
-            if (cacheName.contains("from-references")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{4, 2, 2}, cache.getReferences("b8"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b9"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 10, 11}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
-                compare("Citations", null, cache.getCitations("b8"));
-                compare("Citations", null, cache.getCitations("b9"));
-                compare("Citations", null, cache.getCitations("b10"));
-
-            } else if (cacheName.contains("from-citations")) {
-
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b2"));
-                compare("References", new int[]{2, 4}, cache.getReferences("b8"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b9"));
-                compare("References", new int[]{2, 3, 4}, cache.getReferences("b10"));
-
-                // -1 == x8, the alternate bibcode is missing in the newly added doc
-                compare("Citations", new int[]{0, 1, 9, 3, 4, 5, 6, 7, 10, 11, 2}, cache.getCitations("b2"));
-                compare("Citations", new int[]{0, 1, 9, 3, 4, 5, 6, 7, 11, 2}, cache.getCitations("b3"));
-                compare("Citations", null, cache.getCitations("b8"));
-                compare("Citations", null, cache.getCitations("b9"));
-                compare("Citations", null, cache.getCitations("b10"));
-
-            }
-
+            request.close();
+            request = req("test");
+            cache = citationCache(request.getSearcher(), cacheName);
+            assertDocumentsRestored(cache, cacheName);
 
             if (cacheName.contains("from-references")) {
                 int[][][] expected = new int[][][]{
@@ -648,12 +486,180 @@ public class TestCitationCacheSolr extends MontySolrAbstractTestCase {
 
                 assertArrayEquals(expected, getCache(cache));
             }
-
         } finally {
-            r.close();
+            request.close();
         }
+    }
 
+    private String randomCacheName() {
+        return random().nextInt(2) == 0
+                ? "citations-cache-from-citations"
+                : "citations-cache-from-references";
+    }
 
+    private CitationLRUCache citationCache(SolrIndexSearcher searcher, String cacheName) {
+        return (CitationLRUCache) searcher.getCache(cacheName);
+    }
+
+    private void assertReplacedBibcodePresent(CitationLRUCache cache) {
+        assertNull(cache.get(10));
+        assertEquals(11, cache.get("b10"));
+
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b3"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b4"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences(11));
+
+        compare(
+                "Citations",
+                new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11},
+                cache.getCitations("b2"));
+        compare("Citations", new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
+        compare(
+                "Citations",
+                new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11},
+                cache.getCitations("b4"));
+        compare("Citations", null, cache.getCitations("b10"));
+        compare("Citations", null, cache.getCitations(11));
+    }
+
+    private void assertBibcodeRemoved(CitationLRUCache cache, String cacheName) {
+        assertNull(cache.get(10));
+        assertNull(cache.get(11));
+        assertNull(cache.get("b10"));
+        assertNull(cache.get("b11"));
+
+        if (cacheName.contains("from-references")) {
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b3"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b4"));
+            compare("References", null, cache.getReferences("b10"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences(11));
+
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11},
+                    cache.getCitations("b2"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9, 11},
+                    cache.getCitations("b3"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11},
+                    cache.getCitations("b4"));
+            compare("Citations", null, cache.getCitations("b10"));
+            compare("Citations", null, cache.getCitations(11));
+        } else if (cacheName.contains("from-citations")) {
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b3"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b4"));
+            compare("References", null, cache.getReferences("b10"));
+
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 3, 4, 5, 6, 7, 8, 9, 2, 8},
+                    cache.getCitations("b2"));
+            compare("Citations", new int[] {0, 1, 3, 4, 5, 6, 7, 9, 2}, cache.getCitations("b3"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 3, 4, 5, 6, 7, 8, 9, 2},
+                    cache.getCitations("b4"));
+            compare("Citations", null, cache.getCitations("b10"));
+            compare("Citations", null, cache.getReferences(11));
+        }
+    }
+
+    private void assertBibcodeRestored(CitationLRUCache cache) {
+        assertNull(cache.get(10));
+        assertEquals(11, cache.get("b10"));
+
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b3"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b4"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+        compare("References", new int[] {2, 3, 4}, cache.getReferences(11));
+
+        compare(
+                "Citations",
+                new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 11},
+                cache.getCitations("b2"));
+        compare("Citations", new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9, 11}, cache.getCitations("b3"));
+        compare(
+                "Citations",
+                new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11},
+                cache.getCitations("b4"));
+        compare("Citations", null, cache.getCitations("b10"));
+        compare("Citations", null, cache.getCitations(11));
+    }
+
+    private void assertDocumentsDeleted(CitationLRUCache cache, String cacheName) {
+        assertNull(cache.get("b8"));
+        assertNull(cache.get("b9"));
+        assertEquals(9, cache.get("b10"));
+
+        if (cacheName.contains("from-references")) {
+            compare("References", null, cache.getReferences("b8"));
+            compare("References", null, cache.getReferences("b9"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+
+            compare("Citations", new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b2"));
+            compare("Citations", new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b3"));
+            compare("Citations", new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9}, cache.getCitations("b4"));
+            compare("Citations", null, cache.getCitations("b10"));
+        } else if (cacheName.contains("from-citations")) {
+            compare("References", null, cache.getReferences("b8"));
+            compare("References", null, cache.getReferences("b9"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+
+            compare("Citations", new int[] {0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b2"));
+            compare("Citations", new int[] {0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b3"));
+            compare("Citations", new int[] {0, 1, 9, 3, 4, 5, 6, 7, 2}, cache.getCitations("b4"));
+            compare("Citations", null, cache.getCitations("b10"));
+        }
+    }
+
+    private void assertDocumentsRestored(CitationLRUCache cache, String cacheName) {
+        assertEquals(10, cache.get("b8"));
+        assertEquals(11, cache.get("b9"));
+        assertEquals(9, cache.get("b10"));
+
+        if (cacheName.contains("from-references")) {
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+            compare("References", new int[] {4, 2, 2}, cache.getReferences("b8"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b9"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 10, 11},
+                    cache.getCitations("b2"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 2, 3, 4, 5, 6, 7, 9, 11},
+                    cache.getCitations("b3"));
+            compare("Citations", null, cache.getCitations("b8"));
+            compare("Citations", null, cache.getCitations("b9"));
+            compare("Citations", null, cache.getCitations("b10"));
+        } else if (cacheName.contains("from-citations")) {
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b2"));
+            compare("References", new int[] {2, 4}, cache.getReferences("b8"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b9"));
+            compare("References", new int[] {2, 3, 4}, cache.getReferences("b10"));
+
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 9, 3, 4, 5, 6, 7, 10, 11, 2},
+                    cache.getCitations("b2"));
+            compare(
+                    "Citations",
+                    new int[] {0, 1, 9, 3, 4, 5, 6, 7, 11, 2},
+                    cache.getCitations("b3"));
+            compare("Citations", null, cache.getCitations("b8"));
+            compare("Citations", null, cache.getCitations("b9"));
+            compare("Citations", null, cache.getCitations("b10"));
+        }
     }
 
     private int[][][] getCache(CitationLRUCache cache) {

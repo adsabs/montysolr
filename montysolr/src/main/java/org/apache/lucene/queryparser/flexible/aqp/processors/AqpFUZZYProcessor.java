@@ -56,12 +56,7 @@ public class AqpFUZZYProcessor extends QueryNodeProcessorImpl implements
                 return node.getChildren().get(0);
             }
 
-            Float fuzzy = getFuzzyValue(node);
-
-            if (fuzzy == null) {
-                return node.getChildren().get(node.getChildren().size() - 1);
-            }
-
+            float fuzzy = getFuzzyValue(node);
             return new AqpFuzzyModifierNode(node.getChildren().get(
                     node.getChildren().size() - 1), fuzzy);
 
@@ -81,34 +76,30 @@ public class AqpFUZZYProcessor extends QueryNodeProcessorImpl implements
         return children;
     }
 
-    private Float getFuzzyValue(QueryNode fuzzyNode) throws QueryNodeException {
-        if (fuzzyNode.getChildren() != null) {
+    private float getFuzzyValue(QueryNode fuzzyNode) throws QueryNodeException {
+        AqpANTLRNode child = ((AqpANTLRNode) fuzzyNode.getChildren().get(0));
+        String input = child.getTokenInput();
+        float fuzzy;
 
-            AqpANTLRNode child = ((AqpANTLRNode) fuzzyNode.getChildren().get(0));
-            String input = child.getTokenInput();
-            float fuzzy;
-
-            if (input.equals("~")) {
-                QueryConfigHandler queryConfig = getQueryConfigHandler();
-                if (queryConfig == null
-                        || !queryConfig
-                        .has(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_FUZZY)) {
-                    throw new QueryNodeException(
-                            new MessageImpl(
-                                    QueryParserMessages.LUCENE_QUERY_CONVERSION_ERROR,
-                                    "Configuration error: "
-                                            + AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_FUZZY + " is missing"));
-                }
-                fuzzy = queryConfig
-                        .get(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_FUZZY);
-            } else {
-                fuzzy = Float.valueOf(input.replace("~", ""));
+        if (input.equals("~")) {
+            QueryConfigHandler queryConfig = getQueryConfigHandler();
+            if (queryConfig == null
+                    || !queryConfig.has(
+                            AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_FUZZY)) {
+                throw new QueryNodeException(
+                        new MessageImpl(
+                                QueryParserMessages.LUCENE_QUERY_CONVERSION_ERROR,
+                                "Configuration error: "
+                                        + AqpStandardQueryConfigHandler.ConfigurationKeys
+                                                .IMPLICIT_FUZZY
+                                        + " is missing"));
             }
-
-            return fuzzy;
-
+            fuzzy = queryConfig.get(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_FUZZY);
+        } else {
+            fuzzy = Float.valueOf(input.replace("~", ""));
         }
-        return null;
+
+        return fuzzy;
     }
 
 }

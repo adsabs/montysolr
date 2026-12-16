@@ -76,23 +76,15 @@ public class AqpChangeRewriteMethodProcessor extends
     }
 
     protected QueryNode postProcessNode(QueryNode node) throws QueryNodeException {
-        String key;
-        String method;
         if (node instanceof PrefixWildcardQueryNode) {
-            key = "aqp.qprefix.scoring." + ((FieldQueryNode) node).getFieldAsString();
-            if ((method = getConfigVal(key, "")) != "") {
-                setRewriteMethod(node, method);
-            }
+            applyConfiguredRewrite(
+                    node, "aqp.qprefix.scoring." + ((FieldQueryNode) node).getFieldAsString());
         } else if (node instanceof WildcardQueryNode) {
-            key = "aqp.qwildcard.scoring." + ((FieldQueryNode) node).getFieldAsString();
-            if ((method = getConfigVal(key, "")) != "") {
-                setRewriteMethod(node, method);
-            }
+            applyConfiguredRewrite(
+                    node, "aqp.qwildcard.scoring." + ((FieldQueryNode) node).getFieldAsString());
         } else if (node instanceof RegexpQueryNode) {
-            key = "aqp.qregex.scoring." + ((FieldQueryNode) node).getFieldAsString();
-            if ((method = getConfigVal(key, "")) != "") {
-                setRewriteMethod(node, method);
-            }
+            applyConfiguredRewrite(
+                    node, "aqp.qregex.scoring." + ((FieldQueryNode) node).getFieldAsString());
         } else if (node instanceof SlopQueryNode
                 && node.getChildren() != null
                 && node.getChildren().size() == 1
@@ -427,7 +419,6 @@ public class AqpChangeRewriteMethodProcessor extends
             // we'll use the information about the original input token begin and end
             // positions, to guess what situation we are in
 
-            int equalLength = 0;
             int userInputLen = 0;
             int numTokens = 0;
             int tokenLongerThanInput = 0;
@@ -467,12 +458,12 @@ public class AqpChangeRewriteMethodProcessor extends
 
                 float ratio = (float) (end - begin) / (float) len;
 
-                if (ratio == 1.0f) {
-                    equalLength++;
-                } else if (ratio < 1.2f) { // we give it bit of slack
-                    tokenLongerThanInput++;
-                } else {
-                    tokenShorterThanInput++;
+                if (ratio != 1.0f) {
+                    if (ratio < 1.2f) { // we give it bit of slack
+                        tokenLongerThanInput++;
+                    } else {
+                        tokenShorterThanInput++;
+                    }
                 }
 
                 if (closestLen == null || Math.abs((end - begin) - len) < closestLen) {
@@ -582,6 +573,13 @@ public class AqpChangeRewriteMethodProcessor extends
             }
         }
         return false;
+    }
+
+    private void applyConfiguredRewrite(QueryNode node, String key) throws QueryNodeException {
+        String method = getConfigVal(key, "");
+        if (method != "") {
+            setRewriteMethod(node, method);
+        }
     }
 
     private void setRewriteMethod(QueryNode node, String method) throws QueryNodeException {

@@ -67,15 +67,4 @@ public class AqpMULTITERMProcessor extends QueryNodeProcessorImpl implements
             throws QueryNodeException {
         return children;
     }
-
-    private String getFieldValue(AqpANTLRNode fieldNode)
-            throws QueryNodeException {
-
-        if (fieldNode != null && fieldNode.getChildren() != null) {
-            return ((AqpANTLRNode) fieldNode.getChildren().get(0)).getTokenInput();
-        }
-        return null;
-
-    }
-
 }

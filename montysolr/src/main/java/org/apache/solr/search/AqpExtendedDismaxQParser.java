@@ -932,7 +932,7 @@ public class AqpExtendedDismaxQParser extends QParser {
             removeStopFilter = remove;
         }
 
-        private void setUnfieldedClauseModifiers(List<Clause> clauses) {
+        void setUnfieldedClauseModifiers(List<Clause> clauses) {
             List<Clause> simpleClauses = new ArrayList<>();
             for (Clause clause : clauses) {
                 if (clause.field == null && !clause.isPhrase && !clause.hasWhitespace
@@ -1540,24 +1540,18 @@ public class AqpExtendedDismaxQParser extends QParser {
             } else {
                 x = String.join(" ", vals);
             }
-            switch (type) {
-                case PHRASE:
-                    return field + ":" + "\"" + x + "\"" + (slop != 0 ? "~" + slop : "");
-                case FIELD:
-                    return field + ":" + escape(x) + (slop != 0 ? "^" + slop : "");
-                case PREFIX:
-                    return field + ":" + "\"" + escape(x) + "*\"";
-                case WILDCARD:
-                    return field + ":" + "\"" + escape(x) + "\"";
-                case FUZZY:
-                    return field + ":" + "\"" + escape(x) + "\"" + "~" + flt;
-                case RANGE:
-                    return field + ":" + (bool ? "{" : "[") +
-                            val + " TO " +
-                            val2 != null && val2.length() > 1 ? val2 : "*" +
-                            (bool2 ? "}" : "]");
-            }
-            return field + ":" + escape(x);
+            return switch (type) {
+                case PHRASE -> field + ":" + "\"" + x + "\"" + (slop != 0 ? "~" + slop : "");
+                case FIELD -> field + ":" + escape(x) + (slop != 0 ? "^" + slop : "");
+                case PREFIX -> field + ":" + "\"" + escape(x) + "*\"";
+                case WILDCARD -> field + ":" + "\"" + escape(x) + "\"";
+                case FUZZY -> field + ":" + "\"" + escape(x) + "\"" + "~" + flt;
+                case RANGE ->
+                        field + ":" + (bool ? "{" : "[") + val + " TO " + val2 != null
+                                        && val2.length() > 1
+                                ? val2
+                                : "*" + (bool2 ? "}" : "]");
+            };
         }
 
         private Query originalGetQuery() {
@@ -1621,7 +1615,7 @@ public class AqpExtendedDismaxQParser extends QParser {
             }
         }
 
-        private Analyzer noStopwordFilterAnalyzer(String fieldName) {
+        Analyzer noStopwordFilterAnalyzer(String fieldName) {
             FieldType ft = parser.getReq().getSchema().getFieldType(fieldName);
             Analyzer qa = ft.getQueryAnalyzer();
             if (!(qa instanceof TokenizerChain)) {

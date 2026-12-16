@@ -1,0 +1,5 @@
+<?xml version="1.0" ?>
+<schema name="citation-test-without-unique-key" version="1.6">
+  <fieldType name="string" class="solr.StrField"/>
+  <field name="bibcode" type="string" indexed="true" stored="true" docValues="true"/>
+</schema>

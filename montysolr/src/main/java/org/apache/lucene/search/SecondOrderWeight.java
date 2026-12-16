@@ -28,7 +28,7 @@ public class SecondOrderWeight extends Weight {
         int docBase = context.docBase;
         int maxRange = docBase + context.reader().maxDoc();
         List<CollectorDoc> hits = secondOrderCollector.getSubReaderResults(docBase, maxRange);
-        if (hits == null || hits.size() == 0) return null;
+        if (hits == null || !SecondOrderListOfDocsScorer.hasHits(hits)) return null;
         return new SecondOrderListOfDocsScorer(this, hits, docBase, boost);
     }
 

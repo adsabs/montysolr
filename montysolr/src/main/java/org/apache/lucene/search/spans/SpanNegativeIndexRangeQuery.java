@@ -74,12 +74,8 @@ public class SpanNegativeIndexRangeQuery extends SpanPositionAndDocumentQuery {
         int count = state.valueCount;
         int docStartPosition = startPosition;
         if (startPosition < 0) {
-            docStartPosition = count + startPosition;
-
             // Clip an over-negative start to the beginning of the field.
-            if (docStartPosition < 0) {
-                docStartPosition = 0;
-            }
+            docStartPosition = Math.max(0, count + startPosition);
         }
         int docEndPosition = endPosition;
         if (endPosition < 0) {

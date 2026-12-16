@@ -1,9 +1,3 @@
-package org.apache.solr.handler.component;
-
-import monty.solr.util.MontySolrQueryTestCase;
-import monty.solr.util.SolrTestSetup;
-import org.junit.BeforeClass;
-
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -12,7 +6,7 @@ import org.junit.BeforeClass;
  * (the "License"); you may not use this file except in compliance with
  * the License.  You may obtain a copy of the License at
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -20,62 +14,105 @@ import org.junit.BeforeClass;
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package org.apache.solr.handler.component;
+
+import monty.solr.util.MontySolrQueryTestCase;
+import monty.solr.util.SolrTestSetup;
+import org.apache.solr.common.util.Utils;
+import org.junit.BeforeClass;
+
+import java.util.List;
+import java.util.Map;
 
 public class TestAqpQueryTree extends MontySolrQueryTestCase {
-
-
     @BeforeClass
     public static void beforeClass() throws Exception {
         schemaString = "solr/collection1/conf/schema-minimal.xml";
-
         configString = "solr/collection1/conf/solrconfig-qtree.xml";
-
         SolrTestSetup.initCore(configString, schemaString);
     }
 
-    public void test() throws Exception {
-        //SolrRequestHandler qtreeHandler = h.getCore().getRequestHandler("/qtree");
+    public void testJsonTreeKeepsTheFieldAndBothTermsAtTheirSourceOffsets() throws Exception {
+        var response =
+                (Map<?, ?>)
+                        Utils.fromJSONString(
+                                h.query(req("qt", "/qtree", "q", "title:joe doe", "wt", "json")));
+        var tree = (Map<?, ?>) Utils.fromJSONString((String) response.get("qtree"));
+        assertEquals("DEFOP", tree.get("label"));
+        assertEquals(2, ((List<?>) tree.get("children")).size());
+        assertToken(tree, "title", 0, 4);
+        assertToken(tree, "joe", 6, 8);
+        assertToken(tree, "doe", 10, 12);
+    }
 
-        String s = "{name:\"OPERATOR\", label:\"DEFOP\", children: [" +
-                "    {name:\"MODIFIER\", label:\"MODIFIER\", children: [" +
-                "        {name:\"TMODIFIER\", label:\"TMODIFIER\", children: [" +
-                "            {name:\"FIELD\", label:\"FIELD\", children: [" +
-                "                {name:\"TERM_NORMAL\", input:\"title\", start:0, end:4}," +
-                "                {name:\"QNORMAL\", label:\"QNORMAL\", children: [" +
-                "                    {name:\"TERM_NORMAL\", input:\"joe\", start:6, end:8}]" +
-                "                }]" +
-                "            }]" +
-                "        }]" +
-                "    }," +
-                "    {name:\"MODIFIER\", label:\"MODIFIER\", children: [" +
-                "        {name:\"TMODIFIER\", label:\"TMODIFIER\", children: [" +
-                "            {name:\"FIELD\", label:\"FIELD\", children: [" +
-                "                {name:\"QNORMAL\", label:\"QNORMAL\", children: [" +
-                "                    {name:\"TERM_NORMAL\", input:\"doe\", start:10, end:12}]" +
-                "                }]" +
-                "            }]" +
-                "        }]" +
-                "    }]" +
-                "}";
+    public void testXmlResponseContainsAnXmlTreeRatherThanJsonText() throws Exception {
+        assertQ(
+                req("qt", "/qtree", "q", "title:joe doe", "wt", "xml"),
+                "//str[@name='qtree'][contains(., '<astOPERATOR label=\"DEFOP\"')]",
+                "//str[@name='qtree'][contains(., 'value=\"joe\" start=\"6\" end=\"8\"')]");
+    }
 
-        s = "\\n{\\\"name\\\":\\\"OPERATOR\\\", \\\"label\\\":\\\"DEFOP\\\", \\\"children\\\": [\\n    {\\\"name\\\":\\\"MODIFIER\\\", \\\"label\\\":\\\"MODIFIER\\\", \\\"children\\\": [\\n        {\\\"name\\\":\\\"TMODIFIER\\\", \\\"label\\\":\\\"TMODIFIER\\\", \\\"children\\\": [\\n            {\\\"name\\\":\\\"FIELD\\\", \\\"label\\\":\\\"FIELD\\\", \\\"children\\\": [\\n                {\\\"name\\\":\\\"TERM_NORMAL\\\", \\\"input\\\":\\\"title\\\", \\\"start\\\":0, \\\"end\\\":4},\\n                {\\\"name\\\":\\\"QNORMAL\\\", \\\"label\\\":\\\"QNORMAL\\\", \\\"children\\\": [\\n                    {\\\"name\\\":\\\"TERM_NORMAL\\\", \\\"input\\\":\\\"joe\\\", \\\"start\\\":6, \\\"end\\\":8}]\\n                }]\\n            }]\\n        }]\\n    },\\n    {\\\"name\\\":\\\"MODIFIER\\\", \\\"label\\\":\\\"MODIFIER\\\", \\\"children\\\": [\\n        {\\\"name\\\":\\\"TMODIFIER\\\", \\\"label\\\":\\\"TMODIFIER\\\", \\\"children\\\": [\\n            {\\\"name\\\":\\\"FIELD\\\", \\\"label\\\":\\\"FIELD\\\", \\\"children\\\": [\\n                {\\\"name\\\":\\\"QNORMAL\\\", \\\"label\\\":\\\"QNORMAL\\\", \\\"children\\\": [\\n                    {\\\"name\\\":\\\"TERM_NORMAL\\\", \\\"input\\\":\\\"doe\\\", \\\"start\\\":10, \\\"end\\\":12}]\\n                }]\\n            }]\\n        }]\\n    }]\\n}";
-        String response = h.query(req("qt", "/qtree", "q", "title:joe doe", "wt", "json"));
+    public void testDisabledTreeDoesNotParseMalformedInput() throws Exception {
+        assertQ(
+                req("qt", "/qtree", "q", "title:(", "qtree", "false", "wt", "xml"),
+                "not(/response/str[@name='qtree'])",
+                "not(/response/str[@name='qtreeError'])");
+    }
 
-        assert response.contains(s);
+    public void testAdminMetadataDistinguishesAnUnspecifiedDescriptionFromAnEmptyLabel() {
+        assertQ(
+                req("qt", "/admin/mbeans", "cat", "OTHER", "key", "qtree", "wt", "xml"),
+                "//lst[@name='solr-mbeans']/lst[@name='OTHER']/lst[@name='qtree']/null[@name='description']");
+    }
 
-        s = "&lt;astOPERATOR label=\"DEFOP\" name=\"OPERATOR\" &gt;\n" +
-                "    &lt;astMODIFIER label=\"MODIFIER\" name=\"MODIFIER\" &gt;\n" +
-                "        &lt;astTMODIFIER label=\"TMODIFIER\" name=\"TMODIFIER\" &gt;\n" +
-                "            &lt;astFIELD label=\"FIELD\" name=\"FIELD\" &gt;";
+    public void testNonAqpParserDoesNotReturnAnAqpTree() throws Exception {
+        assertQ(
+                req("qt", "/qtree", "q", "title:joe", "defType", "lucene", "wt", "xml"),
+                "not(/response/str[@name='qtree'])",
+                "not(/response/str[@name='qtreeError'])");
+    }
 
-        response = h.query(req("qt", "/qtree", "q", "title:joe doe", "wt", "xml"));
+    public void testMalformedAqpInputPublishesAnErrorInsteadOfATree() throws Exception {
+        assertQ(
+                req("qt", "/qtree", "q", "title:(", "wt", "xml"),
+                "not(//str[@name='qtree'])",
+                "//str[@name='qtreeError'][contains(., 'title:(')]");
+    }
 
-        // ANTLR generates the token type numbers from ADS.g, so any grammar
-        // change renumbers them; compare the tree without them.
-        assert response.replaceAll(" type=\"\\d+\"", "").contains(s);
+    public void testMalformedLocalParametersPublishAnErrorBeforeParserSelection() throws Exception {
+        assertQ(
+                req(
+                        "qt",
+                        "/qtree",
+                        "q",
+                        "{!term f=id v='unterminated",
+                        "defType",
+                        "lucene",
+                        "wt",
+                        "xml"),
+                "not(//str[@name='qtree'])",
+                "//str[@name='qtreeError'][string-length(normalize-space(.)) > 0]");
+    }
 
-        response = h.query(req("qt", "/qtree", "q", "title:\"joe doe\"", "wt", "json"));
-        //System.out.println(response);
+    private static void assertToken(Map<?, ?> tree, String input, int start, int end) {
+        var token = findToken(tree, input);
+        assertNotNull(input, token);
+        assertEquals(start, ((Number) token.get("start")).intValue());
+        assertEquals(end, ((Number) token.get("end")).intValue());
+    }
 
+    private static Map<?, ?> findToken(Map<?, ?> tree, String input) {
+        if (input.equals(tree.get("input"))) {
+            return tree;
+        }
+        if (tree.get("children") instanceof List<?> children) {
+            for (Object child : children) {
+                var token = findToken((Map<?, ?>) child, input);
+                if (token != null) {
+                    return token;
+                }
+            }
+        }
+        return null;
     }
 }

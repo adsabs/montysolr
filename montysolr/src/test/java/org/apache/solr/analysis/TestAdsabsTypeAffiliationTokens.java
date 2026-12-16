@@ -91,8 +91,7 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
         return newConfig.getAbsolutePath();
     }
 
-    public void test() throws Exception {
-
+    private void indexAffiliationFixture() throws Exception {
         assertU(addDocs("institution", "foo bar", "institution", "bar baz/hey"));
         assertU(addDocs("institution", "Kavli Institute/Dept of Physics"));
         assertU(addDocs("institution", "U Catania/Dep Phy Ast; -",
@@ -110,6 +109,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
                 "aff", "SI/CfA")
         );
         assertU(commit());
+    }
+
+    public void testAffiliationIdSynonymQueryVariants() throws Exception {
+        indexAffiliationFixture();
 
         assertQueryEquals(req("q", "aff_id:https\\://ror.org/ror.1"),
                 "Synonym(aff_id:bar aff_id:foo aff_id:ror.1)",
@@ -145,8 +148,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
                 "Synonym(aff_id:000000010742471x aff_id:04m5j1k67 aff_id:a00001 aff_id:aalborg u aff_id:aalborg university aff_id:grid.5117.2 aff_id:q601956 aff_id:rid1004)",
                 SynonymQuery.class
         );
+    }
 
-        // make sure docs are there
+    public void testInstitutionQueryParsing() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "*:*"), "//*[@numFound>='2']");
 
         // query parsing tests
@@ -159,8 +164,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
                 "institution:\"foo bar baz\"",
                 PhraseQuery.class
         );
+    }
 
-        // test matches
+    public void testInstitutionPhraseSearchMatchesWholeTokens() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "institution:\"foo bar\""),
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='0']"
@@ -181,13 +188,17 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
         // only match full tokens
         assertQ(req("q", "institution:foo"), "//*[@numFound='0']");
         assertQ(req("q", "institution:\"baz/hey\""), "//*[@numFound='0']");
+    }
 
-
-        // check the affiliation is there stored as one string
+    public void testInstitutionValueRemainsStoredVerbatim() throws Exception {
+        indexAffiliationFixture();
         assert h.query(req("q", "institution:\"Kavli Institute/Dept of Physics\"", "fl", "institution"))
                 .contains("<str>Kavli Institute/Dept of Physics</str>"
                 );
+    }
 
+    public void testInstitutionSeparatorAndPositionHandling() throws Exception {
+        indexAffiliationFixture();
         //"U Catania/Dep Phy Ast; -; -; INFN/Catania"
         assertQ(req("q", "institution:\"U Catania\""), "//*[@numFound='1']");
         assertQ(req("q", "institution:\"Dep Phy Ast\""), "//*[@numFound='1']");
@@ -211,7 +222,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
         assertQ(req("q", "pos(institution:\"INFN/Catania\", 2)"), "//*[@numFound='1']");
         assertQ(req("q", "pos(institution:\"INFN\", 2)"), "//*[@numFound='1']");
         assertQ(req("q", "pos(institution:\"Catania\", 2)"), "//*[@numFound='1']");
+    }
 
+    public void testInstitutionPositionedAffiliationParts() throws Exception {
+        indexAffiliationFixture();
         // search parts of the affiliation
         assertQ(req("q", "institution:\"SI\""), "//*[@numFound='2']");
         assertQ(req("q", "institution:\"CfA\""), "//*[@numFound='2']");
@@ -224,8 +238,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
         assertQ(req("q", "pos(institution:\"CfA\", 1)"), "//*[@numFound='1']");
         assertQ(req("q", "pos(institution:\"Harvard U\", 2)"), "//*[@numFound='2']");
         assertQ(req("q", "pos(institution:\"CfA\", 2)"), "//*[@numFound='1']");
+    }
 
-        // search parent/child
+    public void testParentChildAffiliationSearchVariants() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "institution:\"SI/CfA\""), "//*[@numFound='2']");
         assertQ(req("q", "institution:\"SI/CfA\"", "aqp.multiphrase.keep_one", "SYNONYM"),
                 "//*[@numFound='2']");
@@ -234,8 +250,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
         // treat empty space as a delimiter; it considers it part of the token
         // like 'Harvard U'
         assertQ(req("q", "institution:\"SI CfA\""), "//*[@numFound='0']");
+    }
 
-        // proximity operator however should yield the record
+    public void testInstitutionProximityRespectsAffiliationBoundaries() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "institution:\"SI\" NEAR1 institution:\"CfA\""), "//*[@numFound='2']");
 
         // but not mix up insitutions that were separated by ';' (those affiliations
@@ -244,8 +262,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
 
         // one person however can have multiple affiliations; and they can be searched via proximity
         assertQ(req("q", "institution:\"Phys\" NEAR5 institution:\"Ast\""), "//*[@numFound='1']");
+    }
 
-        // SI/CfA is also known through identifiers/canonical names - NOTE: the input synonyms
+    public void testInstitutionIdentifierSynonymVariants() throws Exception {
+        indexAffiliationFixture();
         // MUST CONTAIN correct entry, i.e. "SI/CfA" - for some reason we used to have "SI CfA"
         assertQ(req("q", "institution:\"A01400\""), "//*[@numFound='2']");
         assertQ(req("q", "institution:\"RID61814\""), "//*[@numFound='2']");
@@ -262,8 +282,10 @@ public class TestAdsabsTypeAffiliationTokens extends MontySolrQueryTestCase {
 
         assertQ(req("q", "institution:\"Center for Astrophysics Harvard and Smithsonian\"",
                 "aqp.regex.disallowed.fields", "institution"), "//*[@numFound='2']");
+    }
 
-        // and we also want to find the records via parent/child relationship BUT using
+    public void testParentChildAffiliationIdentifierSynonyms() throws Exception {
+        indexAffiliationFixture();
         // synonyms; so assume that parent (SI) is also known under synonym 'AX' and
         // CfA is known under synonym 'AB'; the search "AX/AB" should then find the same
         // thing as "SI/CfA" -- HOWEVER, note, this feature requires synonym mapping

@@ -1,0 +1,21 @@
+<?xml version="1.0" ?>
+<config>
+  <luceneMatchVersion>${tests.luceneMatchVersion:LUCENE_CURRENT}</luceneMatchVersion>
+  <dataDir>${solr.data.dir:}</dataDir>
+  <schemaFactory class="ClassicIndexSchemaFactory"/>
+  <directoryFactory name="DirectoryFactory" class="solr.ByteBuffersDirectoryFactory"/>
+  <indexConfig>
+    <lockType>${montysolr.locktype:single}</lockType>
+  </indexConfig>
+  <requestHandler name="standard" class="solr.StandardRequestHandler"/>
+  <query>
+    <cache name="citations-cache-docvalues"
+           class="solr.CitationLRUCacheDocValues"
+           size="32"
+           initialSize="8"
+           autowarmCount="100%"
+           identifierFields="identifier,numericIdentifier,singleIdentifier"
+           referenceFields="reference"
+           citationFields="citation"/>
+  </query>
+</config>

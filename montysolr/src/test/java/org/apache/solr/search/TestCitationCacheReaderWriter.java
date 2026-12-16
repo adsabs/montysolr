@@ -25,6 +25,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -44,6 +45,25 @@ public class TestCitationCacheReaderWriter extends MontySolrAbstractTestCase {
         configString = "solr/collection1/conf/citation-cache-solrconfig.xml";
 
         SolrTestSetup.initCore(configString, schemaString);
+    }
+
+    @Test
+    public void testSnapshotInputPeeksWithoutConsumingBytes() throws IOException {
+        var snapshot = tmpdir.resolve("preview.bin");
+        Files.write(snapshot, new byte[] {(byte) 0xe7, 0x31});
+        var input =
+                new CitationCacheReaderWriter.BufferedDataInput(
+                        new FileInputStream(snapshot.toFile()));
+        try {
+            assertEquals(0xe7, input.peek());
+            assertEquals(0xe7, input.peek());
+            assertEquals((byte) 0xe7, input.readByte());
+            assertEquals(0x31, input.peek());
+            assertEquals((byte) 0x31, input.readByte());
+            assertEquals(-1, input.peek());
+        } finally {
+            input.close();
+        }
     }
 
     private CitationLRUCache cache;

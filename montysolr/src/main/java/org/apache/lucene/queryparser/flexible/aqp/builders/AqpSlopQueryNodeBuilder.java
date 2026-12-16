@@ -68,7 +68,7 @@ public class AqpSlopQueryNodeBuilder implements StandardQueryBuilder {
                 defaultValue = (pos[pos.length - 1] - pos[0]) - (pos.length - 1);
             }
 
-            if (explicitSlop ? defaultValue == 0 : defaultValue <= 1) return query;
+            if (!explicitSlop && defaultValue <= 1) return query;
 
             Builder builder = new PhraseQuery.Builder();
             builder.setSlop(defaultValue);
@@ -111,7 +111,7 @@ public class AqpSlopQueryNodeBuilder implements StandardQueryBuilder {
                 defaultValue = (pos[pos.length - 1] - pos[0]) - (pos.length - 1);
             }
 
-            if (explicitSlop ? defaultValue == 0 : defaultValue <= 1) return query;
+            if (!explicitSlop && defaultValue <= 1) return query;
 
             MultiPhraseQuery.Builder builder = new MultiPhraseQuery.Builder((MultiPhraseQuery) query);
             builder.setSlop(defaultValue);

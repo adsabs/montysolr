@@ -424,8 +424,7 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
         }
     }
 
-
-    public void testMultiTokens() throws Exception {
+    public void testVLBAAndNuSTARSynonymVariants() throws Exception {
 
         // this multitoken is onthe first position
         assertQ(req("q", "title:\"very long baseline array\""),
@@ -444,7 +443,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='1052']",
                 "//doc/str[@name='id'][.='1053']",
                 "//doc[not(str[@name='id']='1054')]");
+    }
 
+    public void testBlackHolePhraseSynonymExpansion() throws Exception {
         // now add some docfreq
         assertU(adoc("id", "1000", "bibcode", "xxxxxxxxxx1000",
                 "title", "antidesitter spacetime application"));
@@ -553,7 +554,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='501']"
         );
+    }
 
+    public void testOverlappingBubblePacePhraseSynonym() throws Exception {
         // default behaviour, all synonyms in multi-phrase query
 //    assertQueryEquals(req("q", "title:\"bubble pace telescope multi-pace foobar\"", "defType", "aqp"), 
 //        "(title:\"bubble (pace syn::lunar) telescope multi (pace syn::lunar) foobar\"~3 "
@@ -564,10 +567,18 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
         assertQ(req("q", "title" + ":\"bubble pace telescope multi-pace foobar\""), "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='17']");
 
-        //assertQueryEquals(req("q", "\"NASA grant\"~3 NEAR N*", "defType", "aqp", "qf", "author^1.5 title^1.4 abstract^1.3 all"),
-        //    "(((spanNear([abstract:acr::nag5, abstract:5269], 5, true) abstract:acr::nag55269)^1.3) | ((author:nag5 5269, author:nag5 5269, * author:nag5 5 author:nag5 5 * author:nag5)^1.5) | ((spanNear([title:acr::nag5, title:5269], 5, true) title:acr::nag55269)^1.4) | (spanNear([all:acr::nag5, all:5269], 5, true) all:acr::nag55269))",
+        // assertQueryEquals(req("q", "\"NASA grant\"~3 NEAR N*", "defType", "aqp", "qf",
+        // "author^1.5 title^1.4 abstract^1.3 all"),
+        //    "(((spanNear([abstract:acr::nag5, abstract:5269], 5, true)
+        // abstract:acr::nag55269)^1.3) | ((author:nag5 5269, author:nag5 5269, * author:nag5 5
+        // author:nag5 5 * author:nag5)^1.5) | ((spanNear([title:acr::nag5, title:5269], 5, true)
+        // title:acr::nag55269)^1.4) | (spanNear([all:acr::nag5, all:5269], 5, true)
+        // all:acr::nag55269))",
         //    DisjunctionMaxQuery.class);
 
+    }
+
+    public void testNAG5AcronymCaseVariants() throws Exception {
         // UPPER-CASE vs lower-case
         assertQ(req("q", "NAG5-ABCD", "df", "title"),
                 "//*[@numFound='3']",
@@ -584,7 +595,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='151']",
                 "//doc/str[@name='id'][.='152']"
         );
+    }
 
+    public void testPubRawFulltextSynonymSearch() throws Exception {
         // ticket #318
         // pub is a normalized_string for exact publication matching.  The full-text
         // behavior exercised here belongs to pub_raw, whose current type is ads_text.
@@ -599,8 +612,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='318']"
         );
+    }
 
-
+    public void testMondSimpleTokenSynonymVariants() throws Exception {
         // ticket #320
         // in natural language: when searching for MOND, we'll first find the multi-token synonyms
         // ie. MOND, modified newtonina dynamics
@@ -667,8 +681,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='17']",
                 "//doc/str[@name='id'][.='16']",
                 "//doc/str[@name='id'][.='20']");
+    }
 
-
+    public void testMondMultiTokenSynonymVariants() throws Exception {
         // now the multi-token version
 
         
@@ -810,9 +825,7 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 DisjunctionMaxQuery.class);
     }
 
-
-    public void testSynonyms() throws Exception {
-
+    public void testHubblePhraseSynonymExpansion() throws Exception {
 
         /*
          * Test multi-token translation, the chain is set to recognize
@@ -876,11 +889,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='4']"
         );
+    }
 
-
-
-
-
+    public void testHSTSingleTokenExpandsToPhrase() throws Exception {
         /*
          * Synonym expansion 1token->many
          */
@@ -888,110 +899,20 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//*[@numFound='5']",
                 "//doc/str[@name='id'][.='4']",
                 "//doc/str[@name='id'][.='5']");
+    }
 
-
-        
-
-
-        /*
-         * many token -> 1
-         */
-
-
-        //TODO: this doesn't work because stop filter is at the end of the chain, move it up?
-        //    assertQueryEquals(req("q", "\"Massachusets Institute of the Technology\"", "defType", "aqp"),
-        //    		"(all:syn::massachusets institute of technology all:acr::mit)",
-        //    		BooleanQuery.class);
-        //    assertQueryEquals(req("q", "\"Massachusets Institute Technology\"", "defType", "aqp"),
-        //    		"(all:syn::massachusets institute of technology all:acr::mit)",
-        //        BooleanQuery.class);
-
-
-        /*
-         * Case (In)Sensitivity
-         *
-         * It shoulb be ase sensitive for single tokens, and case-insensitive
-         * for multi-tokens
-         */
+    public void testSingleTokenSynonymCaseSensitivity() throws Exception {
         assertQueryEquals(req("q", "hst", "defType", "aqp"),
                 "all:hst", TermQuery.class);
         assertQueryEquals(req("q", "HSt", "defType", "aqp"),
                 "all:hst", TermQuery.class);
-
-        /*
-         * alternation of synonym groups:
-         * =============================
-         */
-
-
-        //synonym at extremities (end-end):
-
-        //one-token stopword one-token
-        
-        //one-token word one-token
-        
-        //one-token word multi-token
-        
-        //multi-token stopword single-token
-        
-        //multi-token word single-token
-        
-
-
-        // synonyms hidden inside other words:
-        //word one-token stopword one-token word
-        
-        //word one-token word one-token word
-        
-        //word one-token stopword multi-token word
-        
-        //word one-token word multi-token word
-        
-        //word multi-token stopword single-token word
-        
-        //word multi-token word single-token word
-        
-
-
-        /**
-         * WordDelimiterFactory + synonym expansion craziness
-         */
-        /*
-         * Example of the CamelCase ignored, but other WordDelimiterFactory matched.
-         * Because WDFF is before the synonym filter these token are first split
-         * and then matched. HOWEVER, the case is important!!
-         *
-         * So, Hubble.Space.Microscope is split into: Hubble, Space, Microscope
-         *
-         * Which will be found only if the synonym file contains the same case (OR: if we enable the
-         * case insensitive search, which is on my TODO list)
-         *
-         */
-        
-        
-        
-
-        
-
-        /*
-         * *QUERY* synonym expansion is case sensitive for single tokens,
-         * but case-insensitive for multi-tokens (yes, your developer went through some extreme pain ;)))
-         */
         assertQueryEquals(req("q", "Hst", "defType", "aqp"),
                 "all:hst", TermQuery.class);
-
         assertQueryEquals(req("q", "hst", "defType", "aqp"),
                 "all:hst", TermQuery.class);
-
-        
-
-
-        //TODO: add the corresponding searches, but this shows we are indexing  properly
-        //dumpDoc(null, "id", "title");
     }
 
-    public void testOtherCases() throws Exception {
-
+    public void testUppercaseAcronymExpansionVariants() throws Exception {
 
         /**
          *
@@ -1073,7 +994,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//*[@numFound='2']",
                 "//doc/str[@name='id'][.='600']",
                 "//doc/str[@name='id'][.='601']");
+    }
 
+    public void testNGCWordDelimiterTokenVariants() throws Exception {
         // change to NGC tokenizer in the schema; we want to index both
         // variants, but during search time only query for the concat version
 
@@ -1160,24 +1083,27 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='156']",
                 "//doc/str[@name='id'][.!='157']"
         );
+    }
 
-
-
-
+    public void testAsciiFoldingVariants() throws Exception {
         // the ascii folding filter emits both unicode and the ascii version
         assertQ(req("q", "title" + ":Bílá"), "//*[@numFound='1']", "//doc[1]/str[@name='id'][.='1']");
         assertQ(req("q", "title" + ":Bila"), "//*[@numFound='1']", "//doc[1]/str[@name='id'][.='1']");
         assertQ(req("q", "title" + ":bila"), "//*[@numFound='1']", "//doc[1]/str[@name='id'][.='1']");
 
-        // test that the two lines in the synonym file get merged and produce correct synonym expansion
-        
-        // rca: 07/09/2019 - discovered, that when you search for ABC, it produces the correct output
+        // test that the two lines in the synonym file get merged and produce correct synonym
+        // expansion
+
+        // rca: 07/09/2019 - discovered, that when you search for ABC, it produces the correct
+        // output
         //      but if you were to search for full-name, it only uses the synonyms that were present
-        //      on that line in the synonym input; so in this case the 'astrophysics business commons'
+        //      on that line in the synonym input; so in this case the 'astrophysics business
+        // commons'
         //      is completely ignored; that's a feature that we cat take advantage of!
-        
 
+    }
 
+    public void testHyphenatedSkyTokenVariants() throws Exception {
         // "all-sky" is indexed as "all", "sky", "all-sky"
         // we could achieve higher precision if WDDF generateWordParts=0
         // but that would cause "some-other-hyphenated" tokens to be missed
@@ -1205,7 +1131,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='11']",
                 "//doc/str[@name='id'][.='12']",
                 "//doc/str[@name='id'][.='13']");
+    }
 
+    public void testHtmlTagRemoval() throws Exception {
         /*
          * Html tags should be removed
          */
@@ -1213,7 +1141,9 @@ public class TestAdsabsTypeFulltextParsing extends MontySolrQueryTestCase {
         assertQ(req("q", "title" + ":xremoved"), "//*[@numFound='0']");
         assertQ(req("q", "title" + ":xhtml"), "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='382']");
+    }
 
+    public void testGammaSymbolAndRayPhraseNormalization() throws Exception {
         /**
          * Latex symbols should simply be converted to ascii
          */

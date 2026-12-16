@@ -1,59 +1,155 @@
 package org.apache.solr.handler.batch;
 
-import org.adsabs.solr.AdsConfig.F;
-import org.apache.solr.request.SolrQueryRequest;
+import org.apache.solr.common.SolrException;
+import org.junit.BeforeClass;
+import org.noggit.JSONParser;
+import org.noggit.ObjectBuilder;
 
-import java.io.File;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class TestBatchProviderDumpIndexFields extends BatchProviderTest {
-
-    public void test() throws Exception {
-
-        // now index some data
-        assertU(adoc(F.ID, "1", F.BIBCODE, "xxxxxxxxxxxx1", "title", "green wall", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "2", F.BIBCODE, "xxxxxxxxxxxx2", "title", "of trees", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "3", F.BIBCODE, "xxxxxxxxxxxx3", "title", "blues sky", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "4", F.BIBCODE, "xxxxxxxxxxxx4", "title", "of seas", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "5", F.BIBCODE, "xxxxxxxxxxxx5", "title", "no fight", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "6", F.BIBCODE, "xxxxxxxxxxxx6", "title", "for peace", "intf", "1", "floatf", "1.0"));
-        assertU(commit());
-        // this creates another segment
-        assertU(adoc(F.ID, "7", F.BIBCODE, "xxxxxxxxxxxx7", "title", "no fight", "intf", "1", "floatf", "1.0"));
-        assertU(adoc(F.ID, "8", F.BIBCODE, "xxxxxxxxxxxx8", "title", "for peace", "intf", "1", "floatf", "1.0"));
-        assertU(commit());
-
-
-        BatchHandlerRequestQueue queue = new BatchHandlerRequestQueue();
-        String tmpDir = createTempDir().toAbsolutePath().toString();
-        SolrQueryRequest req = req("jobid", "00000", "#workdir", tmpDir, "q", "title:wall OR title:peace",
-                "fields", "id,title,floatf");
-
-        BatchProviderDumpAnalyzedFields provider = new BatchProviderDumpAnalyzedFields();
-        provider.run(req, queue);
-        req.close();
-
-        checkFile(tmpDir + "/00000",
-                "{  \"id\":[\"1\"],  \"title\":[    \"green\",    \"wall\"],  \"floatf\":[\"1.0\"]},",
-                "{  \"id\":[\"6\"],  \"title\":[    \"for\",    \"peace\"],  \"floatf\":[\"1.0\"]},",
-                "{  \"id\":[\"8\"],  \"title\":[    \"for\",    \"peace\"],  \"floatf\":[\"1.0\"]}]"
-        );
-
-        req = req("jobid", "00000", "#workdir", tmpDir, "q", "title:wall OR title:peace",
-                "fields", "id,title", "analyze", "false");
-
-        //SortableFloatField f = new SortableFloatField();
-        //String v = f.readableToIndexed("1.0");
-
-        provider = new BatchProviderDumpAnalyzedFields();
-        provider.run(req, queue);
-        req.close();
-
-        checkFile(tmpDir + "/00000",
-                "{  \"id\":[\"1\"],  \"title\":[\"green wall\"]},",
-                "{  \"id\":[\"6\"],  \"title\":[\"for peace\"]},",
-                "{  \"id\":[\"8\"],  \"title\":[\"for peace\"]}]"
-        );
+    @BeforeClass
+    public static void indexAnalyzedFixtures() {
+        assertU(
+                adoc(
+                        "id",
+                        "71",
+                        "bibcode",
+                        "analyzed-compound",
+                        "text",
+                        "Alpha-Beta\nGamma",
+                        "floatf",
+                        "1.5"));
+        assertU(commit("waitSearcher", "true"));
+        assertU(adoc("id", "72", "bibcode", "missing-fields"));
+        assertU(adoc("id", "73", "bibcode", "not-selected", "text", "other"));
+        assertU(adoc("id", "74", "bibcode", "no-analyzed-terms", "text", "!!!"));
+        assertU(commit("waitSearcher", "true"));
     }
 
+    public void testAnalyzedExportKeepsStackedTermsAtOnePositionAndNoValuesForMissingFields()
+            throws Exception {
+        var records = records(export("id:[71 TO 72]", "id,text,floatf", true));
+        assertEquals(Set.of("71", "72"), records.keySet());
+        var compound = records.get("71");
+        var positions = (List<?>) compound.get("text");
+        assertEquals(3, positions.size());
+        var first = Set.of(positions.get(0).toString().split("\\|"));
+        var second = Set.of(positions.get(1).toString().split("\\|"));
+        assertTrue(first.contains("alpha"));
+        assertTrue(second.contains("beta"));
+        assertTrue(first.contains("alphabeta") || second.contains("alphabeta"));
+        assertEquals("gamma", positions.get(2));
+        assertEquals(List.of("1.5"), compound.get("floatf"));
+        assertEquals(
+                Map.of("id", List.of("72"), "text", List.of(), "floatf", List.of()),
+                records.get("72"));
+    }
 
+    public void testRawExportPreservesTheStoredValueIncludingItsLineBreak() throws Exception {
+        var records = records(export("id:71", "id,text", false));
+        assertEquals(
+                Map.of("71", Map.of("id", List.of("71"), "text", List.of("Alpha-Beta\nGamma"))),
+                records);
+    }
+
+    public void testStoredPunctuationSurvivesRawExportButHasNoAnalyzedTokens() throws Exception {
+        var analyzed = records(export("id:74", "id,text", true));
+        assertEquals(List.of(), analyzed.get("74").get("text"));
+
+        var stored = records(export("id:74", "id,text", false));
+        assertEquals(List.of("!!!"), stored.get("74").get("text"));
+    }
+
+    public void testEmptySelectionStillWritesACompleteExportWithMetadata() throws Exception {
+        var result = export("id:999", "id,text", true);
+        assertEquals(List.of(), result.get("data"));
+        var description = (Map<?, ?>) result.get("description");
+        assertTrue(description.containsKey("query"));
+        assertEquals("4", description.get("maxDoc"));
+    }
+
+    public void testMissingAndUnstoredFieldSelectionsAreRejected() throws Exception {
+        var workDir = createTempDir();
+        try (var request = req("jobid", "dump", "#workdir", workDir.toString(), "q", "*:*")) {
+            var error =
+                    expectThrows(
+                            SolrException.class,
+                            () ->
+                                    new BatchProviderDumpAnalyzedFields()
+                                            .run(request, new BatchHandlerRequestQueue()));
+            assertEquals(400, error.code());
+            assertTrue(error.getMessage(), error.getMessage().contains("'fields'"));
+        }
+        try (var request =
+                req(
+                        "jobid",
+                        "dump",
+                        "#workdir",
+                        workDir.toString(),
+                        "q",
+                        "*:*",
+                        "fields",
+                        "author_collector")) {
+            var error =
+                    expectThrows(
+                            SolrException.class,
+                            () ->
+                                    new BatchProviderDumpAnalyzedFields()
+                                            .run(request, new BatchHandlerRequestQueue()));
+            assertEquals(400, error.code());
+            assertTrue(error.getMessage(), error.getMessage().contains("author_collector"));
+        }
+    }
+
+    public void testMissingSelectionQueryIsRejectedBeforeTheExportFileIsCreated() throws Exception {
+        var workDir = createTempDir("analyzed-export-without-query");
+        try (var request = req("jobid", "dump", "#workdir", workDir.toString(), "fields", "id")) {
+            var error =
+                    expectThrows(
+                            SolrException.class,
+                            () ->
+                                    new BatchProviderDumpAnalyzedFields()
+                                            .run(request, new BatchHandlerRequestQueue()));
+
+            assertEquals(400, error.code());
+            assertTrue(error.getMessage(), error.getMessage().contains("'q' parameter is missing"));
+            assertFalse(Files.exists(workDir.resolve("dump")));
+        }
+    }
+
+    private static Map<?, ?> export(String query, String fields, boolean analyze) throws Exception {
+        var workDir = createTempDir();
+        try (var request =
+                req(
+                        "jobid",
+                        "dump",
+                        "#workdir",
+                        workDir.toString(),
+                        "q",
+                        query,
+                        "fields",
+                        fields,
+                        "analyze",
+                        Boolean.toString(analyze))) {
+            new BatchProviderDumpAnalyzedFields().run(request, new BatchHandlerRequestQueue());
+        }
+        var parser = new JSONParser(Files.readString(workDir.resolve("dump")));
+        parser.setFlags(0);
+        return (Map<?, ?>) new ObjectBuilder(parser).getValStrict();
+    }
+
+    private static Map<String, Map<?, ?>> records(Map<?, ?> result) {
+        return ((List<?>) result.get("data"))
+                .stream()
+                        .map(row -> (Map<?, ?>) row)
+                        .collect(
+                                Collectors.toMap(
+                                        row -> ((List<?>) row.get("id")).getFirst().toString(),
+                                        row -> row));
+    }
 }

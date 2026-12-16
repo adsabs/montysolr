@@ -1,0 +1,35 @@
+<?xml version="1.0" ?>
+<schema name="batch-positionless-test" version="1.6">
+  <fieldType name="string" class="solr.StrField"/>
+  <fieldType name="positionless" class="solr.TextField">
+    <analyzer>
+      <tokenizer class="org.apache.solr.handler.batch.TestBatchPositionlessAnalysis$PositionlessTokenizerFactory"/>
+      <filter class="solr.LowerCaseFilterFactory"/>
+      <filter class="org.apache.solr.handler.batch.TestBatchPositionlessAnalysis$EndCheckingFilterFactory"/>
+    </analyzer>
+  </fieldType>
+  <fieldType name="positioned" class="solr.TextField">
+    <analyzer>
+      <tokenizer class="solr.WhitespaceTokenizerFactory"/>
+      <filter class="solr.LowerCaseFilterFactory"/>
+    </analyzer>
+  </fieldType>
+  <fieldType name="without_punctuation" class="solr.TextField">
+    <analyzer>
+      <tokenizer class="solr.WhitespaceTokenizerFactory"/>
+      <filter class="solr.LowerCaseFilterFactory"/>
+      <filter class="solr.PatternReplaceFilterFactory" pattern="^[-]+$" replacement=""/>
+    </analyzer>
+  </fieldType>
+  <fieldType name="position_only" class="solr.TextField">
+    <analyzer>
+      <tokenizer class="org.apache.solr.handler.batch.TestBatchPositionlessAnalysis$PositionOnlyTokenizerFactory"/>
+    </analyzer>
+  </fieldType>
+  <field name="id" type="string" indexed="true" stored="true" required="true"/>
+  <field name="author_label" type="positionless" indexed="false" stored="true" multiValued="true"/>
+  <field name="search_text" type="positioned" indexed="true" stored="true"/>
+  <field name="punctuation_text" type="without_punctuation" indexed="true" stored="true"/>
+  <field name="nonterm_analysis" type="position_only" indexed="false" stored="true"/>
+  <uniqueKey>id</uniqueKey>
+</schema>

@@ -64,6 +64,154 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("Smith", result.get("Last"));
     }
 
+    public void testHonorificRequiresItsPunctuation() {
+        assertEquals(
+                Map.of("Title", "Hon.", "Last", "Smith"), parser.parse_human_name("Hon. Smith"));
+        assertEquals(Map.of("First", "Hon", "Last", "Smith"), parser.parse_human_name("Hon Smith"));
+    }
+
+    public void testTrailingApostropheDoesNotConsumeTheEndOfTheName() {
+        assertEquals(Map.of("First", "John", "Last", "O'"), parser.parse_human_name("John O'   "));
+    }
+
+    public void testMissingNameCanBeCompletedWithSeparatelySuppliedMetadata() {
+        for (String missing : new String[] {null, "", " \t "}) {
+            Map<String, String> parsed = parser.parse_human_name(missing);
+            assertEquals(Map.of(), parsed);
+            parsed.putIfAbsent("Last", "Smith");
+
+            assertEquals(Map.of("Last", "Smith"), parsed);
+            assertEquals(Map.of(), parser.parse_human_name(missing));
+        }
+    }
+
+    public void testControlCharacterPaddingDoesNotBecomeANameComponent() {
+        assertEquals(Map.of(), parser.parse_human_name("\0 \033"));
+    }
+
+    public void testNicknameOnlyDoesNotCreateAnEmptyNameComponent() {
+        assertEquals(Map.of(), parser.parse_human_name(" (Jack) "));
+    }
+
+    public void testNicknameOnlyResultCanBeCompletedWithSeparatelySuppliedNameMetadata() {
+        Map<String, String> name = parser.parse_human_name(" (Jack) ");
+        name.putIfAbsent("Last", "Smith");
+
+        assertEquals(Map.of("Last", "Smith"), name);
+        assertEquals(Map.of(), parser.parse_human_name(" (Jack) "));
+    }
+
+    public void testSingleLetterConjunctionUsesRootNamesNotInitials() {
+        assertEquals(
+                Map.of("First", "P.", "Middle", "García y", "Last", "López"),
+                parser.parse_human_name("P. García y López"));
+        assertEquals(
+                Map.of("First", "García y López", "Last", "Cruz"),
+                parser.parse_human_name("García y López Cruz"));
+    }
+
+    public void testSingleLetterConjunctionWithFourRootNamesKeepsCompoundSurnameTogether() {
+        assertEquals(
+                Map.of("First", "Ana", "Middle", "María", "Last", "García y López"),
+                parser.parse_human_name("Ana María García y López"));
+    }
+
+    public void testChainedConnectorsKeepTheCompoundSurnameTogether() {
+        assertEquals(
+                Map.of("Last", "Smith and of Jones"),
+                parser.parse_human_name("Smith and of Jones"));
+    }
+
+    public void testConjunctionThatStartsWithATitleKeepsTheCompoundTitle() {
+        assertEquals(
+                Map.of("Title", "Mr. and Jane", "Last", "Smith"),
+                parser.parse_human_name("Mr. and Jane Smith"));
+    }
+
+    public void testConjunctionThatEndsWithATitleDoesNotTurnAGivenNameIntoATitle() {
+        assertEquals(
+                Map.of("First", "John and Dr.", "Last", "Smith"),
+                parser.parse_human_name("John and Dr. Smith"));
+    }
+
+    public void testTitleWithoutGivenNamesRemainsATitleInSurnameFirstForm() {
+        assertEquals(
+                Map.of("Last", "Smith", "Title", "Dr."), parser.parse_human_name("Smith, Dr."));
+    }
+
+    public void testTitleSpellingAtTheEndOfAnUnpunctuatedNameRemainsTheSurname() {
+        assertEquals(Map.of("Title", "Dame", "Last", "Jane"), parser.parse_human_name("Dame Jane"));
+        assertEquals(Map.of("First", "John", "Last", "Dame"), parser.parse_human_name("John Dame"));
+    }
+
+    public void testTitleSpellingBeforeACommaSuffixRemainsTheSurname() {
+        assertEquals(
+                Map.of("First", "John", "Last", "Dame", "Suffix", "PhD"),
+                parser.parse_human_name("John Dame, PhD"));
+    }
+
+    public void testTitleSpellingAfterAGivenNameRemainsAMiddleNameInSurnameFirstForm() {
+        assertEquals(
+                Map.of("Last", "Smith", "First", "John", "Middle", "Dame"),
+                parser.parse_human_name("Smith, John Dame"));
+    }
+
+    public void testInlineSuffixAndCommaSuffixAreBothRetained() {
+        assertEquals(
+                Map.of("Title", "Dr.", "First", "John", "Last", "Smith", "Suffix", "Jr., PhD"),
+                parser.parse_human_name("Dr. John Jr. Smith, PhD"));
+    }
+
+    public void testSurnameFirstTitleAndSeparateSuffixPopulateTheirFields() {
+        assertEquals(
+                Map.of("Last", "Smith", "Title", "Dr.", "First", "John", "Suffix", "PhD"),
+                parser.parse_human_name("Smith, Dr. John, PhD"));
+    }
+
+    public void testSurnameFirstTitleAndSuffixWithoutGivenName() {
+        assertEquals(
+                Map.of("Last", "Smith", "Title", "Dr.", "Suffix", "Ph.D."),
+                parser.parse_human_name("Smith, Dr., Ph.D."));
+    }
+
+    public void testApostropheSpacingIsRemovedFromBothGivenAndFamilyNames() {
+        assertEquals(
+                Map.of("First", "D'Arcy", "Last", "O'Sullivan"),
+                parser.parse_human_name("D'  Arcy O' Sullivan"));
+    }
+
+    public void testSurnameFirstNameAcceptsAnInlineSuffix() {
+        assertEquals(
+                Map.of("Last", "Smith", "First", "John", "Suffix", "Jr."),
+                parser.parse_human_name("Smith, John Jr."));
+    }
+
+    public void testCommaSuffixCanFollowAnHonorificWithoutANamedPerson() {
+        assertEquals(Map.of("Title", "Dr.", "Suffix", "PhD"), parser.parse_human_name("Dr., PhD"));
+    }
+
+    public void testFinalSurnameCanAlsoBeAKnownPrefix() {
+        assertEquals(Map.of("First", "John", "Last", "Van"), parser.parse_human_name("John Van"));
+    }
+
+    public void testWhitespaceSeparatingSurnameAndCommaIsNotPartOfTheName() {
+        assertEquals(
+                Map.of("Last", "Doe", "First", "Jane", "Suffix", "PhD"),
+                parser.parse_human_name("Doe , Jane , PhD"));
+    }
+
+    public void testSurnameBeforeCommaContributesToTheConjunctionContext() {
+        assertEquals(
+                Map.of("Last", "Pérez", "First", "P.", "Middle", "García y López"),
+                parser.parse_human_name("Pérez, P. García y López"));
+    }
+
+    public void testSurnameBeforeCommaLetsAConjunctionJoinTheGivenName() {
+        assertEquals(
+                Map.of("Last", "Pérez", "First", "García y López", "Middle", "P."),
+                parser.parse_human_name("Pérez, García y López P."));
+    }
+
     public void testMultipleTitles() {
         Map<String, String> result = parser.parse_human_name("Dr. Prof. John Smith");
         assertEquals("Dr. Prof.", result.get("Title"));
@@ -107,6 +255,18 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("Jr., PhD", result.get("Suffix"));
     }
 
+    public void testMiddleNameBeforeInlineSuffix() {
+        assertEquals(
+                Map.of("First", "Jane", "Middle", "Marie", "Last", "Smith", "Suffix", "Jr."),
+                parser.parse_human_name("Jane Marie Smith Jr."));
+    }
+
+    public void testTrailingParticleSurnameBeforeInlineSuffix() {
+        assertEquals(
+                Map.of("First", "Jan", "Last", "van der Berg", "Suffix", "Jr."),
+                parser.parse_human_name("Jan van der Berg Jr."));
+    }
+
     // Prefix tests (von, van, de, etc.)
 
     public void testPrefixVon() {
@@ -148,6 +308,12 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("Michael", result.get("Middle"));
     }
 
+    public void testCommaFormatWithMiddleAndTrailingSuffix() {
+        assertEquals(
+                Map.of("Last", "Smith", "First", "Jane", "Middle", "Marie", "Suffix", "PhD"),
+                parser.parse_human_name("Smith, Jane Marie, PhD"));
+    }
+
     public void testCommaFormatWithTitle() {
         Map<String, String> result = parser.parse_human_name("Smith, Dr. John");
         assertEquals("Smith", result.get("Last"));
@@ -163,6 +329,12 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("Smith", result.get("Last"));
     }
 
+    public void testConjoinedGivenNamesAtCommaBoundary() {
+        assertEquals(
+                Map.of("Last", "Smith", "First", "Ana y María"),
+                parser.parse_human_name("Smith, Ana y María"));
+    }
+
     public void testSpanishYConjunction() {
         Map<String, String> result = parser.parse_human_name("García y López");
         assertEquals("García y López", result.get("Last"));
@@ -174,6 +346,10 @@ public class TestJythonNameParser extends LuceneTestCase {
         Map<String, String> result = parser.parse_human_name("Jan 't Hooft");
         assertEquals("Jan", result.get("First"));
         assertEquals("'t Hooft", result.get("Last"));
+    }
+
+    public void testLeadingParticleStaysAttachedInASingleName() {
+        assertEquals(Map.of("First", "de la Cruz"), parser.parse_human_name("de la Cruz"));
     }
 
     // fix_name method tests (handling "' " - apostrophe with space)
@@ -209,6 +385,12 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("J.", result.get("First"));
         assertEquals("K.", result.get("Middle"));
         assertEquals("Rowling", result.get("Last"));
+    }
+
+    public void testDottedInitialsBeforeParticleSurname() {
+        assertEquals(
+                Map.of("First", "J.", "Middle", "K.", "Last", "de la Cruz"),
+                parser.parse_human_name("J.K. de la Cruz"));
     }
 
     public void testInitialsNoPeriods() {
@@ -323,6 +505,12 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertEquals("M.", result.get("Middle"));
     }
 
+    public void testDottedInitialsStayDistinctInSurnameFirstFormat() {
+        assertEquals(
+                Map.of("Last", "Smith", "First", "J.", "Middle", "K."),
+                parser.parse_human_name("Smith, J.K."));
+    }
+
     public void testAstronomyFormatFullName() {
         Map<String, String> result = parser.parse_human_name("Einstein, Albert");
         assertEquals("Einstein", result.get("Last"));
@@ -381,4 +569,20 @@ public class TestJythonNameParser extends LuceneTestCase {
         assertNotNull(parsedName);
     }
 
+    public void testQuotedNicknameIsRemovedFromParsedName() {
+        Map<String, String> parsedName =
+                parser.parse_human_name("John " + '"' + "Johnny" + '"' + " Smith");
+
+        assertEquals("John", parsedName.get("First"));
+        assertEquals("Smith", parsedName.get("Last"));
+        assertNull(parsedName.get("Middle"));
+    }
+
+    public void testInitialsWithoutSeparatingSpacesRemainDistinct() {
+        Map<String, String> parsedName = parser.parse_human_name("J.K. Rowling");
+
+        assertEquals("J.", parsedName.get("First"));
+        assertEquals("K.", parsedName.get("Middle"));
+        assertEquals("Rowling", parsedName.get("Last"));
+    }
 }

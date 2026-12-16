@@ -138,15 +138,6 @@ public class AqpOptimizationProcessor extends QueryNodeProcessorImpl implements
         return ret;
     }
 
-    private boolean oneOfChildrenBoolean(QueryNode node) {
-        for (QueryNode n : node.getChildren()) {
-            if (n instanceof AqpBooleanQueryNode) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     @Override
     protected QueryNode postProcessNode(QueryNode node) throws QueryNodeException {
         if (node instanceof AqpBooleanQueryNode) {

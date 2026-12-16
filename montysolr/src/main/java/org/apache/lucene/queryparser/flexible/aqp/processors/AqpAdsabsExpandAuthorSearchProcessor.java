@@ -146,7 +146,7 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                 if (origNameInfo.noOfParts > AuthorCreateQueryVariationsFilter.MAX_NAME_PARTS) {
                     return;
                 }
-                if (level[0] == 1 && !isLongForm(origNameInfo.origName)) {
+                if (level[0] == 1) {
                     try {
                         String[] synonyms = getSynonyms(origNameInfo.origName);
                         if (synonyms != null) {
@@ -306,16 +306,6 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                 source.close();
         }
 
-    }
-
-    private boolean isLongForm(String name) {
-        String[] parts = name.split(" ");
-        int longParts = 0;
-        for (int i = 1; i < parts.length; i++) {
-            if (parts[i].length() > 1)
-                longParts++;
-        }
-        return parts.length == longParts;
     }
 
     /*

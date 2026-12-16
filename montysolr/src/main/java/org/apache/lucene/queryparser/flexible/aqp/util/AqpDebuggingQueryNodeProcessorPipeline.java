@@ -32,14 +32,8 @@ public class AqpDebuggingQueryNodeProcessorPipeline extends
     }
 
     public QueryNode process(QueryNode queryTree) throws QueryNodeException {
-        String oldVal = null;
-        String newVal = null;
-        String oldMap = null;
-        String newMap = null;
-
-        oldVal = queryTree.toString();
-        oldMap = harvestTagMap(queryTree);
-        newMap = oldMap;
+        String oldVal = queryTree.toString();
+        String oldMap = harvestTagMap(queryTree);
 
         int i = 1;
         System.out.println(this.getClass().toGenericString());
@@ -56,8 +50,8 @@ public class AqpDebuggingQueryNodeProcessorPipeline extends
             System.out.println("     " + i + ". step "
                     + processor.getClass().toString());
             queryTree = processor.process(queryTree);
-            newVal = queryTree.toString();
-            newMap = harvestTagMap(queryTree);
+            String newVal = queryTree.toString();
+            String newMap = harvestTagMap(queryTree);
             System.out.println("     Tree changed: "
                     + (newVal.equals(oldVal) ? "NO" : "YES"));
 
@@ -87,15 +81,12 @@ public class AqpDebuggingQueryNodeProcessorPipeline extends
 
     private String harvestTagMap(QueryNode queryTree) {
         StringBuffer output = new StringBuffer();
-        harvestTagMapDesc(queryTree, output, 0);
+        harvestTagMapDesc(queryTree, output);
         return output.toString().trim();
     }
 
-    private void harvestTagMapDesc(QueryNode queryTree, StringBuffer output,
-                                   int level) {
+    private void harvestTagMapDesc(QueryNode queryTree, StringBuffer output) {
         if (queryTree.getTagMap().size() > 0) {
-            for (int i = 0; i < level; i++) {
-            }
             output.append(queryTree.toQueryString(escaper));
             output.append(" : ");
             // output.append(queryTree.getClass().getSimpleName());
@@ -106,7 +97,7 @@ public class AqpDebuggingQueryNodeProcessorPipeline extends
         List<QueryNode> children = queryTree.getChildren();
         if (children != null) {
             for (QueryNode child : queryTree.getChildren()) {
-                harvestTagMapDesc(child, output, level + 1);
+                harvestTagMapDesc(child, output);
             }
         }
     }

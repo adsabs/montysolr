@@ -1232,57 +1232,9 @@ public class AqpAdsabsSubQueryProvider implements
         parsers.put("edismax_combined_aqp", new AqpSubqueryParserFull() { // will decide whether new aqp() parse is needed
             public Query parse(FunctionQParser fp) throws SyntaxError {
                 final String original = fp.getString();
-                //System.out.println("edismax fed: " + original);
                 QParser eqp = fp.subQuery(original, "adismax");
                 Query q = eqp.getQuery();
-                //System.out.println("edismax produced: " + q);
                 return simplify(q);
-            }
-
-            protected Query swimDeep(DisjunctionMaxQuery query) throws SyntaxError {
-                List<Query> parts = new ArrayList<>(query.getDisjuncts());
-                for (int i = 0; i < parts.size(); i++) {
-                    Query oldQ = parts.get(i);
-                    String field = null;
-                    if (oldQ instanceof TermQuery) {
-                        field = toBeAnalyzedAgain(((TermQuery) oldQ));
-                    } else if (oldQ instanceof BooleanQuery) {
-                        List<BooleanClause> clauses = ((BooleanQuery) oldQ).clauses();
-                        if (clauses.size() > 0) {
-                            Query firstQuery = clauses.get(0).getQuery();
-                            if (firstQuery instanceof TermQuery) {
-                                field = toBeAnalyzedAgain(((TermQuery) firstQuery));
-                            }
-                        }
-                    }
-                    if (field != null) {
-                        parts.set(i, reAnalyze(field, getParser().getString(),
-                                oldQ instanceof BoostQuery ? ((BoostQuery) oldQ).getBoost() : null));
-                    } else {
-                        parts.set(i, swimDeep(oldQ));
-                    }
-                }
-                return new DisjunctionMaxQuery(parts, query.getTieBreakerMultiplier());
-            }
-
-            private String toBeAnalyzedAgain(TermQuery q) {
-                //String f = q.getTerm().field();
-                //if (f.equals("author")) {
-                //  return "author";
-                //}
-                return null;
-                //return f; // always re-analyze
-            }
-
-            private Query reAnalyze(String field, String value, Float boost) throws SyntaxError {
-                QParser fParser = getParser();
-                //System.out.println(field+ ":"+fParser.getString() + "|value=" + value);
-                QParser aqp = fParser.subQuery(field + ":(" + getOriginalInput() + ")", "aqp");
-                Query q = aqp.getQuery();
-                if (boost != null && boost != 1.0f) {
-                    q = new BoostQuery(q, boost);
-                }
-                return q;
             }
         });
         parsers.put("edismax_always_aqp", new AqpSubqueryParserFull() { // will use edismax to create top query, but the rest is done by aqp
