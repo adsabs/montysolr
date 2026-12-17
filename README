@@ -30,26 +30,34 @@ INSTALLATION
 
 Versioned source releases are published on the MontySolr repository's Releases page:
 https://github.com/adsabs/montysolr/releases
-Release pages provide source archives; these are not standalone Solr distributions.
-Build the plugin with the Gradle wrapper below and use the ADS configuration in
-`deploy/adsabs` with a Solr installation matching the project's dependency version.
 
-This source repository does not include a multi-million-record ADS data dump. It
-does include a query regression corpus at
-`montysolr/src/test/resources/successful_queries.csv`; that file contains
-queries and expected bibcodes, not documents to load. The test suite creates
-small synthetic indexes, so a production-scale ADS export must be obtained
-separately through an authorized ADS data source.
+Each release provides a source archive, not a standalone Solr distribution.
+
+Montysolr can be built using the Gradle wrapper included in the repository, and includes
+the production schema used by ADS/SciX in `deploy/adsabs`. You can use the schema and
+compiled binaries with a Solr installation matching the project's dependency versions.
+Project Solr and Lucene versions can be found in the `montysolr/` directory's Gradle
+dependency list.
+
+This repository does not include a ADS data dump. We do include a query regression corpus
+at `montysolr/src/test/resources/successful_queries.csv`; that file contains queries and
+expected bibcodes for each. The test suite creates small synthetic indexes.
+
+
+A production scale ADS export must be obtained separately from the ADS team. (The ADS
+team does not typically release corpus exports, but feel free to reach out and we'll
+consider your request!)
+
 For API access requirements, examples, and rate-limit guidance, see:
 https://github.com/adsabs/adsabs-dev-api
+
 API access requires a personal token and is subject to the ADS terms of use and
-the account's rate limits; it is not an unrestricted bulk-download service.
+the account's rate limits; it is not an unrestricted bulk download service.
 
 If you want to build Montysolr from sources, rest assured it is easy.
-You will need Java JDK 21; the build requests that exact Gradle toolchain version.
+You will need Java JDK 21.
 
 ```bash
-
  $ git clone https://github.com/adsabs/montysolr
  $ cd montysolr
  $ ./gradlew build
