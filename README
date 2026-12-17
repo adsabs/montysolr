@@ -48,11 +48,10 @@ A production scale ADS export must be obtained separately from the ADS team. (Th
 team does not typically release corpus exports, but feel free to reach out and we'll
 consider your request!)
 
-For API access requirements, examples, and rate-limit guidance, see:
-https://github.com/adsabs/adsabs-dev-api
-
 API access requires a personal token and is subject to the ADS terms of use and
 the account's rate limits; it is not an unrestricted bulk download service.
+For API access requirements, examples, and rate-limit guidance, see:
+https://github.com/adsabs/adsabs-dev-api
 
 If you want to build Montysolr from sources, rest assured it is easy.
 You will need Java JDK 21.
