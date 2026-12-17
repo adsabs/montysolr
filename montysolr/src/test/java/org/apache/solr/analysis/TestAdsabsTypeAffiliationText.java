@@ -40,9 +40,7 @@ public class TestAdsabsTypeAffiliationText extends MontySolrQueryTestCase {
         SolrTestSetup.initCore(configString, schemaString);
     }
 
-
-    public void test() throws Exception {
-
+    private void indexAffiliationFixture() throws Exception {
         assertU(addDocs("aff", "W.K. Kellogg Radiation Laboratory, California Institute of Technology, Pasadena, CA 91125, USA"));
         assertU(addDocs("aff", "W.K. Kellogg <xfoo> Radiation Laboratory, California Institute of Technology, Pasadena, CA(91125), USA"));
         assertU(addDocs("aff", "IMCCE/Observatoire de Paris"));
@@ -50,12 +48,42 @@ public class TestAdsabsTypeAffiliationText extends MontySolrQueryTestCase {
                 "aff", "INAF - IASF Milano, via E. Bassini 15, I-20133 Milano, Italy"));
         assertU(addDocs("aff", "Instituto de Astrofísica de Andalucía (IAA-CSIC) foo:doo"));
         assertU(addDocs("aff", "foo1", "aff", "foo2", "aff", "-", "aff", "foo4"));
+        assertU(addDocs("aff", "Max-Plank Institute for Astronomy"));
+        assertU(addDocs("aff", "Unrelated Institution",
+                "aff", "Northern Institute for Astronomy"));
 
         assertU(commit());
+    }
 
-        //dumpDoc(null, "aff");
-        //System.err.println(h.query(req("q", "aff:foo1")));
+    public void testAffiliationProximityQueries() throws Exception {
+        indexAffiliationFixture();
+        assertQ(req("q", "pos(aff:(\"max\" \"astronomy\"), 1)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='6']"
+        );
+        assertQ(req("q", "pos(aff:(\"northern\" \"astronomy\"), -1)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='7']"
+        );
+        assertQ(req("q", "pos(aff:\"northern\", -1) AND pos(aff:\"astronomy\", -1)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='7']"
+        );
+        assertQ(req("q", "pos(aff:(\"max\"^2 \"astronomy\"), 1)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='6']"
+        );
+        assertQ(req("q", "pos(aff:\"max\", 1) AND pos(aff:\"astronomy\", 1)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='6']"
+        );
 
+        // dumpDoc(null, "aff");
+        // System.err.println(h.query(req("q", "aff:foo1")));
+    }
+
+    public void testAffiliationPunctuationNormalization() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "*:*"), "//*[@numFound>='2']");
 
         assertQueryEquals(req("q", "aff:\"Institut d’Astrophysique\"", "aqp.multiphrase.keep_one", "SYNONYM", "qt", "aqp"),
@@ -79,7 +107,10 @@ public class TestAdsabsTypeAffiliationText extends MontySolrQueryTestCase {
                 "//doc/str[@name='id'][.='0']",
                 "//doc/str[@name='id'][.='1']"
         );
+    }
 
+    public void testAffiliationAcronymCaseVariants() throws Exception {
+        indexAffiliationFixture();
         assertQ(req("q", "aff:IMCCE"),
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='2']"
@@ -122,7 +153,10 @@ public class TestAdsabsTypeAffiliationText extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='3']"
         );
+    }
 
+    public void testAffiliationValuesRemainStoredVerbatim() throws Exception {
+        indexAffiliationFixture();
         assert h.query(req("q", "aff:foo1", "fl", "aff", "indent", "false"))
                 .contains("<arr name=\"aff\">" +
                         "<str>foo1</str>" +

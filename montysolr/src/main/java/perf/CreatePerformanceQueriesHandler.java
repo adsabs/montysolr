@@ -169,72 +169,102 @@ public class CreatePerformanceQueriesHandler extends RequestHandlerBase {
             final Random random = new Random(1492);
             String[] couples = new String[]{"HighFreq+HighFreq", "HighFreq+MedFreq", "HighFreq+LowFreq"};
 
-            for (int i = 0; i < couples.length; i++) {
-                String[] parts = couples[i].split("\\+");
-                if (data.get(prefixes.indexOf(parts[0])).length > 0 && data.get(prefixes.indexOf(parts[1])).length > 0) {
-
-                    // Boolean OR
-                    entries = createEntries(random, data.get(prefixes.indexOf(parts[0])), data.get(prefixes.indexOf(parts[1])),
-                            new Formatter() {
-                                public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
-                                    return new FormattedQuery(tf1.term.utf8ToString() + " OR " + tf2.term.utf8ToString(),
-                                            tf1.df, tf2.df);
-                                }
-                            });
-                    resolveIfNecessary(field, entries);
-                    fieldData.put("boolean" + parts[0] + "Or" + parts[1], mashup(entries));
-
-                    // boolean AND
-                    entries = createEntries(random, data.get(prefixes.indexOf(parts[0])), data.get(prefixes.indexOf(parts[1])),
-                            new Formatter() {
-                                public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
-                                    return new FormattedQuery(tf1.term.utf8ToString() + " AND " + tf2.term.utf8ToString(),
-                                            tf1.df, tf2.df);
-                                }
-                            });
-                    resolveIfNecessary(field, entries);
-                    fieldData.put("boolean" + parts[0] + "And" + parts[1], mashup(entries));
-
-                    // proximity NEAR5
-                    entries = createEntries(random, data.get(prefixes.indexOf(parts[0])), data.get(prefixes.indexOf(parts[1])),
-                            new Formatter() {
-                                public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
-                                    return new FormattedQuery(tf1.term.utf8ToString() + " NEAR5 " + tf2.term.utf8ToString(),
-                                            tf1.df, tf2.df);
-                                }
-                            });
-                    resolveIfNecessary(field, entries);
-                    fieldData.put("boolean" + parts[0] + "Near5" + parts[1], mashup(entries));
-
-
-                    // proximity NEAR2
-                    entries = createEntries(random, data.get(prefixes.indexOf(parts[0])), data.get(prefixes.indexOf(parts[1])),
-                            new Formatter() {
-                                public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
-                                    return new FormattedQuery(tf1.term.utf8ToString() + " NEAR2 " + tf2.term.utf8ToString(),
-                                            tf1.df, tf2.df);
-                                }
-                            });
-                    resolveIfNecessary(field, entries);
-                    fieldData.put("boolean" + parts[0] + "Near2" + parts[1], mashup(entries));
-
-                    // boolean NOT
-                    entries = createEntries(random, data.get(prefixes.indexOf(parts[0])), data.get(prefixes.indexOf(parts[1])),
-                            new Formatter() {
-                                public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
-                                    return new FormattedQuery(tf1.term.utf8ToString() + " NOT " + tf2.term.utf8ToString(),
-                                            tf1.df, tf2.df);
-                                }
-                            });
-                    resolveIfNecessary(field, entries);
-                    fieldData.put("boolean" + parts[0] + "Not" + parts[1], mashup(entries));
-                }
+            for (String couple : couples) {
+                String[] parts = couple.split("\\+");
+                appendCompoundQueries(
+                        field,
+                        fieldData,
+                        random,
+                        parts[0],
+                        data.get(prefixes.indexOf(parts[0])),
+                        parts[1],
+                        data.get(prefixes.indexOf(parts[1])));
             }
-
-
         }
 
         this.req = null;
+    }
+
+    void appendCompoundQueries(
+            String field,
+            Map<String, String> fieldData,
+            Random random,
+            String leftLabel,
+            TermFreq[] left,
+            String rightLabel,
+            TermFreq[] right)
+            throws ParseException, IOException, SyntaxError {
+        if (left.length > 0 && right.length > 0) {
+            appendCompoundQuery(
+                    field,
+                    fieldData,
+                    random,
+                    left,
+                    right,
+                    " OR ",
+                    "boolean" + leftLabel + "Or" + rightLabel);
+            appendCompoundQuery(
+                    field,
+                    fieldData,
+                    random,
+                    left,
+                    right,
+                    " AND ",
+                    "boolean" + leftLabel + "And" + rightLabel);
+            appendCompoundQuery(
+                    field,
+                    fieldData,
+                    random,
+                    left,
+                    right,
+                    " NEAR5 ",
+                    "boolean" + leftLabel + "Near5" + rightLabel);
+            appendCompoundQuery(
+                    field,
+                    fieldData,
+                    random,
+                    left,
+                    right,
+                    " NEAR2 ",
+                    "boolean" + leftLabel + "Near2" + rightLabel);
+            appendCompoundQuery(
+                    field,
+                    fieldData,
+                    random,
+                    left,
+                    right,
+                    " NOT ",
+                    "boolean" + leftLabel + "Not" + rightLabel);
+        }
+    }
+
+    private void appendCompoundQuery(
+            String field,
+            Map<String, String> fieldData,
+            Random random,
+            TermFreq[] left,
+            TermFreq[] right,
+            String separator,
+            String key)
+            throws ParseException, IOException, SyntaxError {
+        Set<FormattedQuery> entries =
+                createEntries(
+                        random,
+                        left,
+                        right,
+                        new Formatter() {
+                            @Override
+                            public FormattedQuery format(TermFreq tf1, TermFreq tf2) {
+                                return new FormattedQuery(
+                                        tf1.term.utf8ToString()
+                                                + separator
+                                                + tf2.term.utf8ToString(),
+                                        tf1.df,
+                                        tf2.df);
+                            }
+                        });
+        resolveIfNecessary(field, entries);
+        fieldData.put(key, mashup(entries));
     }
 
     @Override

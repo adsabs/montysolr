@@ -25,7 +25,9 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -43,6 +45,25 @@ public class TestCitationCacheReaderWriter extends MontySolrAbstractTestCase {
         configString = "solr/collection1/conf/citation-cache-solrconfig.xml";
 
         SolrTestSetup.initCore(configString, schemaString);
+    }
+
+    @Test
+    public void testSnapshotInputPeeksWithoutConsumingBytes() throws IOException {
+        var snapshot = tmpdir.resolve("preview.bin");
+        Files.write(snapshot, new byte[] {(byte) 0xe7, 0x31});
+        var input =
+                new CitationCacheReaderWriter.BufferedDataInput(
+                        new FileInputStream(snapshot.toFile()));
+        try {
+            assertEquals(0xe7, input.peek());
+            assertEquals(0xe7, input.peek());
+            assertEquals((byte) 0xe7, input.readByte());
+            assertEquals(0x31, input.peek());
+            assertEquals((byte) 0x31, input.readByte());
+            assertEquals(-1, input.peek());
+        } finally {
+            input.close();
+        }
     }
 
     private CitationLRUCache cache;
@@ -145,6 +166,25 @@ public class TestCitationCacheReaderWriter extends MontySolrAbstractTestCase {
         rw.load(cache2);
         //System.out.println(formatCache(cache2));
         assertEquals(formatCache(cache), formatCache(cache2));
+    }
+
+
+    @Test
+    public void testCloseReleasesCitationData() throws Exception {
+        assertEquals(11, cache.size());
+        assertEquals(11, cache.getCitationsIteratorSize());
+        assertEquals(3, cache.getReferences(0).length);
+
+        Field relationshipsField = CitationLRUCache.class.getDeclaredField("relationships");
+        relationshipsField.setAccessible(true);
+        Object oldRelationships = relationshipsField.get(cache);
+
+        cache.close();
+
+        assertNotSame(oldRelationships, relationshipsField.get(cache));
+        assertEquals(0, cache.size());
+        assertEquals(0, cache.getCitationsIteratorSize());
+        assertNull(cache.getReferences(0));
     }
 
     @Test

@@ -55,10 +55,7 @@ public class AqpBOOSTProcessor extends QueryNodeProcessorImpl implements
                 return node.getChildren().get(0);
             }
 
-            Float boost = getBoostValue(node);
-            if (boost == null) {
-                return node.getChildren().get(node.getChildren().size() - 1);
-            }
+            float boost = getBoostValue(node);
             return new BoostQueryNode(node.getChildren().get(
                     node.getChildren().size() - 1), boost);
 
@@ -78,32 +75,27 @@ public class AqpBOOSTProcessor extends QueryNodeProcessorImpl implements
         return children;
     }
 
-    private Float getBoostValue(QueryNode boostNode) throws QueryNodeException {
-        if (boostNode.getChildren() != null) {
+    private float getBoostValue(QueryNode boostNode) throws QueryNodeException {
+        AqpANTLRNode child = ((AqpANTLRNode) boostNode.getChildren().get(0));
+        String input = child.getTokenInput();
+        float boost;
 
-            AqpANTLRNode child = ((AqpANTLRNode) boostNode.getChildren().get(0));
-            String input = child.getTokenInput();
-            float boost;
-
-            if (input.equals("^")) {
-                QueryConfigHandler queryConfig = getQueryConfigHandler();
-                if (queryConfig == null
-                        || !queryConfig
-                        .has(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_BOOST)) {
-                    throw new QueryNodeException(new MessageImpl(
-                            QueryParserMessages.LUCENE_QUERY_CONVERSION_ERROR,
-                            "Configuration error: IMPLICIT_BOOST value is missing"));
-                }
-                boost = queryConfig
-                        .get(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_BOOST);
-            } else {
-                boost = Float.valueOf(input.replace("^", ""));
+        if (input.equals("^")) {
+            QueryConfigHandler queryConfig = getQueryConfigHandler();
+            if (queryConfig == null
+                    || !queryConfig.has(
+                            AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_BOOST)) {
+                throw new QueryNodeException(
+                        new MessageImpl(
+                                QueryParserMessages.LUCENE_QUERY_CONVERSION_ERROR,
+                                "Configuration error: IMPLICIT_BOOST value is missing"));
             }
-
-            return boost;
-
+            boost = queryConfig.get(AqpStandardQueryConfigHandler.ConfigurationKeys.IMPLICIT_BOOST);
+        } else {
+            boost = Float.valueOf(input.replace("^", ""));
         }
-        return null;
+
+        return boost;
     }
 
 }

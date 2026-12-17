@@ -305,35 +305,6 @@ public class AqpDEFOPUnfieldedTokens extends AqpQProcessor {
         return out.subSequence(0, out.length());
     }
 
-    private void fixTheFieldProblem(List<NodeInfo> newGroup) {
-        NodeInfo firstNode = newGroup.get(0);
-        String f = firstNode.getField();
-        if (f != null) {
-            QueryNode n = firstNode.getOriginalNode();
-            removeField(n);
-        }
-    }
-
-    private void removeField(QueryNode n) {
-        if (!n.isLeaf() && n instanceof AqpANTLRNode) {
-            if (((AqpANTLRNode) n).getTokenLabel().equals("FIELD")) {
-                List<QueryNode> children = n.getChildren();
-                if (children.size() > 1) {
-                    AqpANTLRNode f = (AqpANTLRNode) children.remove(0);
-                    AqpANTLRNode c = (AqpANTLRNode) AqpQProcessor.getTerminalNode(children.get(0));
-                    c.setTokenInput(f.getTokenInput() + ":" + c.getTokenInput());
-                    c.setInputTokenStart(f.getInputTokenStart());
-                    c.setTokenStart(f.getInputTokenStart());
-                }
-            }
-            for (QueryNode child : n.getChildren()) {
-                removeField(child);
-            }
-        }
-
-    }
-
-
     private QueryNode createReplacementNode(List<NodeInfo> newGroup, String tt) throws CloneNotSupportedException, QueryNodeException {
         String newValue = getConcatenatedValue(newGroup);
 
@@ -530,8 +501,7 @@ public class AqpDEFOPUnfieldedTokens extends AqpQProcessor {
         }
     }
 
-
-    private class NodeInfo {
+    final class NodeInfo {
         private final QueryNode originalNode;
         private String qType;
         private String field;
@@ -540,11 +510,12 @@ public class AqpDEFOPUnfieldedTokens extends AqpQProcessor {
         private String input;
 
         public NodeInfo(QueryNode node) {
+            this(node, null);
+        }
+
+        NodeInfo(QueryNode node, String originalInput) {
             originalNode = node;
-            qType = null;
-            field = null;
-            tModifier = null;
-            modifier = null;
+            input = "".equals(originalInput) ? "" : originalInput;
             initValues();
         }
 
@@ -575,12 +546,19 @@ public class AqpDEFOPUnfieldedTokens extends AqpQProcessor {
         }
 
         public boolean isBareNode(boolean isFirstInGroup) {
+            // A standalone '*' is a match-all query, not a wildcard term to concatenate
+            // with neighboring unfielded tokens. Keeping it separate lets the normal
+            // QTRUNCATED processor turn it into MatchAllDocsQueryNode.
+            if ("QTRUNCATED".equals(qType) && "*".equals(input)) {
+                return false;
+            }
             // we allow only the following:
             // /MODIFIER/TMODIFIER/FIELD/QNORMAL
             // and all elements must be either empty
             // or have values that can be ignored
 
-            if (modifier == "" || (isFirstInGroup && ignoreModifiers.contains(modifier))) {
+            if (modifier == "" || (isFirstInGroup && ignoreModifiers.contains(modifier)
+                    && !modifier.equals("MINUS"))) {
                 if (tModifier == "" || (isFirstInGroup && ignoreTModifiers.contains(tModifier))) {
                     if (field == "" || (isFirstInGroup && !isFieldIgnored(field))) {
                         return catchQTypes.contains(qType);

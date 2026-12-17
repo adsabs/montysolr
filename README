@@ -16,17 +16,12 @@ So what is here:
   - author name disambiguation
   - extensive tokenization rules
   - multi-synonym parsing and expansion
-  - support for Jython
+  - Java author-name parsing
   - and of course: the whole configuration of the ADS search engine
   
-  
-In the past MontySolr combined Java with extensions written in C++/Python but now 
-that Jython support for JNI arrived, MontySolr switched to pure Java (April 2014)
-  
-
 
 INSTALLATION
-============
+=========================
 
 Versioned source releases are published on the MontySolr repository's Releases page:
 https://github.com/adsabs/montysolr/releases
@@ -63,4 +58,41 @@ You will need Java JDK 21.
 ```
 
 
+DEPLOYMENT
+==========
 
+deploy/adsabs is the retained ADS configuration overlay, not a standalone Solr
+installation. It supplies the collection configuration and dictionaries, startup
+profiles, logging and Jetty configuration, and standalone JMeter assets.
+
+Provision a compatible Solr installation separately, then integrate the overlay
+with that installation. Make the extension and required runtime jars staged in
+deploy/build/libs available on Solr's library path, accounting for dependencies
+already supplied by Solr. Review the collection's library paths and the startup
+profile's index, batch, log and port settings for your environment before
+starting Solr with that installation's launcher.
+
+Install the overlay's conf/core.properties in the core directory itself
+(collection1/core.properties), not under collection1/conf; leaving it under conf
+can cause duplicate core discovery. The deployed configuration also requires
+Solr's scripting module for XSLT support. Provide and enable that module in the
+Solr installation separately: it is a test-only dependency here and is not
+included in the staged runtime jars.
+
+Gradle stages jars only: it does not assemble a complete Solr distribution,
+install the overlay, or start a configured server. The source checkout cannot be
+started as a Solr distribution directly.
+
+
+RETIRED TOOLING
+===============
+
+The Ant/Ivy build and distribution assembler, Python/Jython implementation and
+packaged scripts, and Python deployment, reporting and debugging tools have
+been retired. Java author parsing, the current Gradle Java test suites, and the
+standalone Java grammar and JMeter tools remain supported.
+
+The dormant Ant deployment-test harness was also retired. It was outside the
+Gradle test source sets and contained assembled-deployment and pivot assertions;
+the current Gradle tests are not claimed to replace that coverage. Deployment
+assembly and the removed operational tools have no replacement in this build.

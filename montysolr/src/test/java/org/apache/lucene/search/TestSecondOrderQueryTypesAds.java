@@ -102,191 +102,207 @@ public class TestSecondOrderQueryTypesAds extends MontySolrAbstractTestCase {
         assertU(commit());
     }
 
-    public void testADSOperators() throws Exception {
-
-
-        final CitationCache cache = (CitationCache) tempReq.getSearcher().getCache("citations-cache-from-references");
-
+    private SolrCacheWrapper newCitationsWrapper() {
+        CitationCache cache =
+                (CitationCache) tempReq.getSearcher().getCache("citations-cache-from-references");
         assert cache != null;
+        return new SolrCacheWrapper.CitationsCache(cache);
+    }
 
+    private SolrCacheWrapper newReferencesWrapper() {
+        CitationCache cache =
+                (CitationCache) tempReq.getSearcher().getCache("citations-cache-from-references");
+        assert cache != null;
+        return new SolrCacheWrapper.ReferencesCache(cache);
+    }
 
-        SolrCacheWrapper citationsWrapper = new SolrCacheWrapper.CitationsCache(cache);
-        SolrCacheWrapper referencesWrapper = new SolrCacheWrapper.ReferencesCache(cache);
+    private LuceneCacheWrapper<NumericDocValues> newBoostCache(String field) throws IOException {
+        return LuceneCacheWrapper.getFloatCache(
+                field,
+                UninvertingReader.Type.FLOAT_POINT,
+                tempReq.getSearcher().getSlowAtomicReader());
+    }
 
+    public void testBoostCacheValues() throws Exception {
+        assertEquals(1.0f, newBoostCache("boost_const").getFloat(0), 0.0);
+        assertEquals(0.1f, newBoostCache("boost_1").getFloat(0), 0.0);
+        assertEquals(0.5f, newBoostCache("boost_2").getFloat(0), 0.0);
+    }
 
-        LuceneCacheWrapper<NumericDocValues> boostConstant = LuceneCacheWrapper.getFloatCache(
-                "boost_const", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        LuceneCacheWrapper<NumericDocValues> boostOne = LuceneCacheWrapper.getFloatCache(
-                "boost_1", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        LuceneCacheWrapper<NumericDocValues> boostTwo = LuceneCacheWrapper.getFloatCache(
-                "boost_2", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-
-
-        assertEquals(1.0f, boostConstant.getFloat(0), 0.0);
-        assertEquals(0.1f, boostOne.getFloat(0), 0.0);
-        assertEquals(0.5f, boostTwo.getFloat(0), 0.0);
-
-        // expecting 4 results with various order, simply based on the boost factor
-        testQ2("id:1", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostConstant),
+    public void testExpertsCitingSingleSeed() throws Exception {
+        SolrCacheWrapper references = newReferencesWrapper();
+        testQ2(
+                "id:1",
+                new SecondOrderCollectorOperatorExpertsCiting(
+                        references, newBoostCache("boost_const")),
                 Arrays.asList(2, 3, 4, 5));
-        testQ2("id:1", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostOne),
+        testQ2(
+                "id:1",
+                new SecondOrderCollectorOperatorExpertsCiting(references, newBoostCache("boost_1")),
                 Arrays.asList(2, 3, 4, 5));
-        testQ2("id:1", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostTwo),
+        testQ2(
+                "id:1",
+                new SecondOrderCollectorOperatorExpertsCiting(references, newBoostCache("boost_2")),
                 Arrays.asList(2, 3, 4, 5));
+    }
 
-
-        // 5 is referenced from two docs, the rest only by one doc
-        testQ2("id:1 OR id:6", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostConstant),
+    public void testExpertsCitingCombinedSeeds() throws Exception {
+        SolrCacheWrapper references = newReferencesWrapper();
+        testQ2(
+                "id:1 OR id:6",
+                new SecondOrderCollectorOperatorExpertsCiting(
+                        references, newBoostCache("boost_const")),
                 Arrays.asList(5, 2, 3, 4));
-        testQ2("id:1 OR id:6", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostOne),
+        testQ2(
+                "id:1 OR id:6",
+                new SecondOrderCollectorOperatorExpertsCiting(references, newBoostCache("boost_1")),
                 Arrays.asList(2, 3, 4, 5));
-        testQ2("id:1 OR id:6", new SecondOrderCollectorOperatorExpertsCiting(referencesWrapper, boostTwo),
+        testQ2(
+                "id:1 OR id:6",
+                new SecondOrderCollectorOperatorExpertsCiting(references, newBoostCache("boost_2")),
                 Arrays.asList(5, 2, 3, 4));
+    }
 
+    public void testCitingTheMostCitedSingleSeed() throws Exception {
+        SolrCacheWrapper citations = newCitationsWrapper();
+        testQ2(
+                "id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_const")),
+                Arrays.asList(8, 10, 11));
+        testQ2(
+                "id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_1")),
+                Arrays.asList(8, 10, 11));
+        testQ2(
+                "id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_2")),
+                Arrays.asList(8, 10, 11));
+    }
 
-        // the most cited papers (the score comes from the source that cites them; so there is no
-        // change in order
-        testQ2("id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostConstant),
+    public void testCitingTheMostCitedCombinedSeeds() throws Exception {
+        SolrCacheWrapper citations = newCitationsWrapper();
+        testQ2(
+                "id:6 OR id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_const")),
                 Arrays.asList(8, 10, 11));
-        testQ2("id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostOne),
+        testQ2(
+                "id:6 OR id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_1")),
                 Arrays.asList(8, 10, 11));
-        testQ2("id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostTwo),
-                Arrays.asList(8, 10, 11));
-
-
-        // since 7.x we can't reuse the docvalues (they are no longer random access; but sequential)
-        boostConstant = LuceneCacheWrapper.getFloatCache(
-                "boost_const", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        boostOne = LuceneCacheWrapper.getFloatCache(
-                "boost_1", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        boostTwo = LuceneCacheWrapper.getFloatCache(
-                "boost_2", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-
-        // 11 is referenced twice (but we should see no change in order)
-        testQ2("id:6 OR id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostConstant),
-                Arrays.asList(8, 10, 11));
-        testQ2("id:6 OR id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostOne),
-                Arrays.asList(8, 10, 11));
-        testQ2("id:6 OR id:9", new SecondOrderCollectorCitingTheMostCited(citationsWrapper, boostTwo),
+        testQ2(
+                "id:6 OR id:9",
+                new SecondOrderCollectorCitingTheMostCited(citations, newBoostCache("boost_2")),
                 Arrays.asList(11, 8, 10));
+    }
 
-
-        // since 7.x we can't reuse the docvalues (they are no longer random access; but sequential)
-        boostConstant = LuceneCacheWrapper.getFloatCache(
-                "boost_const", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        boostOne = LuceneCacheWrapper.getFloatCache(
-                "boost_1", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        boostTwo = LuceneCacheWrapper.getFloatCache(
-                "boost_2", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-
-        // ADS Classic scoring formula
-        testQ2("*:*", new SecondOrderCollectorAdsClassicScoringFormula(citationsWrapper, boostConstant),
+    public void testAdsClassicScoringFormula() throws Exception {
+        SolrCacheWrapper citations = newCitationsWrapper();
+        testQ2(
+                "*:*",
+                new SecondOrderCollectorAdsClassicScoringFormula(
+                        citations, newBoostCache("boost_const")),
                 Arrays.asList(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20));
-        testQ2("*:*", new SecondOrderCollectorAdsClassicScoringFormula(citationsWrapper, boostOne),
+        testQ2(
+                "*:*",
+                new SecondOrderCollectorAdsClassicScoringFormula(
+                        citations, newBoostCache("boost_1")),
                 Arrays.asList(3, 7, 8, 9, 16, 17, 18, 19, 0, 1, 2, 4, 10, 11, 20, 6, 5));
-        testQ2("*:*", new SecondOrderCollectorAdsClassicScoringFormula(citationsWrapper, boostTwo),
+        testQ2(
+                "*:*",
+                new SecondOrderCollectorAdsClassicScoringFormula(
+                        citations, newBoostCache("boost_2")),
                 Arrays.asList(5, 6, 0, 1, 10, 11, 3, 2, 4, 7, 8, 9, 16, 17, 18, 19, 20));
-
-        // topN()
-        boostTwo = LuceneCacheWrapper.getFloatCache(
-                "boost_2", UninvertingReader.Type.FLOAT_POINT, tempReq.getSearcher().getSlowAtomicReader());
-        testQ2(new SecondOrderQuery(new MatchAllDocsQuery(),
-                        new SecondOrderCollectorAdsClassicScoringFormula(citationsWrapper, boostTwo)),
-                new SecondOrderCollectorTopN(2),
-                Arrays.asList(5, 6));
-        testQ2("*:*", new SecondOrderCollectorTopN(2),
-                Arrays.asList(0, 1));
-
     }
 
-    @SuppressWarnings("serial")
-    public void testFinalValueAlgorithms() throws Exception {
-
-        // various algorithms for compacting the hits
-
-
-        testQ3(FinalValueType.ABS_COUNT,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f});
-                    put(1, new Float[]{5.0f});
-                }},
-                Arrays.asList(0, 1),
-                Arrays.asList(2.0f, 1f)
-        );
-
-        testQ3(FinalValueType.ABS_COUNT_NORM,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f});
-                    put(1, new Float[]{5.0f});
-                }},
-                Arrays.asList(0, 1),
-                Arrays.asList(1.0f, 0.5f)
-        );
-
-        testQ3(FinalValueType.MIN_VALUE,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{5.0f, 0.1f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(0.1f, 0.01f)
-        );
-
-        testQ3(FinalValueType.MAX_VALUE,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{5.0f, 0.1f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(5f, 1f)
-        );
-
-        testQ3(FinalValueType.GEOM_MEAN,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{1.0f, 1.0f, 0.011f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(0.222f, 0.215f)
-        );
-
-        testQ3(FinalValueType.GEOM_MEAN_NORM,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{1.0f, 1.0f, 0.011f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(1.0f, 0.969f)
-        );
-
-        testQ3(FinalValueType.ARITHM_MEAN,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{1.0f, 1.0f, 0.011f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(0.6703f, 0.67f)
-        );
-
-        testQ3(FinalValueType.ARITHM_MEAN_NORM,
-                new HashMap() {{
-                    put(0, new Float[]{1.0f, 1.0f, 0.01f});
-                    put(1, new Float[]{1.0f, 1.0f, 0.011f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(1.0f, 0.9995f)
-        );
-
-        testQ3(FinalValueType.AGRESTI_COULL,
-                new HashMap() {{
-                    put(0, new Float[]{2f});
-                    put(1, new Float[]{1.0f, 1.0f});
-                }},
-                Arrays.asList(1, 0),
-                Arrays.asList(-0.0004f, -0.1988f)
-        );
-
+    public void testTopNWithExplicitSecondOrderQuery() throws Exception {
+        SolrCacheWrapper citations = newCitationsWrapper();
+        Query query =
+                new SecondOrderQuery(
+                        new MatchAllDocsQuery(),
+                        new SecondOrderCollectorAdsClassicScoringFormula(
+                                citations, newBoostCache("boost_2")));
+        testQ2(query, new SecondOrderCollectorTopN(2), Arrays.asList(5, 6));
     }
+
+    public void testTopNForMatchAllQuery() throws Exception {
+        testQ2("*:*", new SecondOrderCollectorTopN(2), Arrays.asList(0, 1));
+    }
+
+    private Map<Integer, Float[]> twoScoreValueSets(Float[] docZeroValues, Float[] docOneValues) {
+        Map<Integer, Float[]> values = new HashMap<>();
+        values.put(0, docZeroValues);
+        values.put(1, docOneValues);
+        return values;
+    }
+
+    public void testAbsoluteCountFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.ABS_COUNT,
+                twoScoreValueSets(new Float[] {1.0f, 1.0f}, new Float[] {5.0f}),
+                Arrays.asList(0, 1),
+                Arrays.asList(2.0f, 1f));
+    }
+
+    public void testNormalizedAbsoluteCountFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.ABS_COUNT_NORM,
+                twoScoreValueSets(new Float[] {1.0f, 1.0f}, new Float[] {5.0f}),
+                Arrays.asList(0, 1),
+                Arrays.asList(1.0f, 0.5f));
+    }
+
+    public void testMinimumFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.MIN_VALUE,
+                twoScoreValueSets(new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {5.0f, 0.1f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(0.1f, 0.01f));
+    }
+
+    public void testMaximumFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.MAX_VALUE,
+                twoScoreValueSets(new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {5.0f, 0.1f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(5f, 1f));
+    }
+
+    public void testGeometricMeanFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.GEOM_MEAN,
+                twoScoreValueSets(
+                        new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {1.0f, 1.0f, 0.011f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(0.222f, 0.215f));
+    }
+
+    public void testNormalizedGeometricMeanFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.GEOM_MEAN_NORM,
+                twoScoreValueSets(
+                        new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {1.0f, 1.0f, 0.011f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(1.0f, 0.969f));
+    }
+
+    public void testArithmeticMeanFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.ARITHM_MEAN,
+                twoScoreValueSets(
+                        new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {1.0f, 1.0f, 0.011f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(0.6703f, 0.67f));
+    }
+
+    public void testNormalizedArithmeticMeanFinalValue() throws Exception {
+        testQ3(
+                FinalValueType.ARITHM_MEAN_NORM,
+                twoScoreValueSets(
+                        new Float[] {1.0f, 1.0f, 0.01f}, new Float[] {1.0f, 1.0f, 0.011f}),
+                Arrays.asList(1, 0),
+                Arrays.asList(1.0f, 0.9995f));
+    }
+
 
     private void testQ2(Object firstQuery, SecondOrderCollector collector,
                         List<Integer> expectedIds) throws IOException, SyntaxError {

@@ -5,6 +5,8 @@ import junit.framework.TestCase;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
 
 public class TestAuthorUtils extends TestCase {
 
@@ -14,7 +16,6 @@ public class TestAuthorUtils extends TestCase {
         assertEquals("Huchra, J", AuthorUtils.normalizeAuthor("Huchra,    J."));
         assertEquals("Gomez, Hector Q", AuthorUtils.normalizeAuthor(" Gomez,   Hector Q  "));
         assertEquals("Gómez, Hector Q", AuthorUtils.normalizeAuthor("Gómez, Hector Q"));
-        assertEquals("Foo Eye, Bar", AuthorUtils.normalizeAuthor("Foo'Eye, Bar"));
         assertEquals("Radio, F M", AuthorUtils.normalizeAuthor("Radio, F.M."));
         assertEquals("NA49 COLLABORATION,", AuthorUtils.normalizeAuthor("NA49 COLLABORATION"));
         assertEquals("29, 000 STARDUST HOME DUSTERS", AuthorUtils.normalizeAuthor("29, 000 STARDUST HOME DUSTERS"));
@@ -27,9 +28,6 @@ public class TestAuthorUtils extends TestCase {
         assertEquals("hey, joe", AuthorUtils.normalizeAuthor("hey,_joe"));
         assertEquals("hey, joe", AuthorUtils.normalizeAuthor("hey, joe$#@^&*!!!"));
 
-        assertEquals("o sullivan, mike", AuthorUtils.normalizeAuthor("o'sullivan, mike"));
-        assertEquals("o sullivan, mike", AuthorUtils.normalizeAuthor("o' sullivan, mike"));
-        assertEquals("mc donald, co", AuthorUtils.normalizeAuthor("mc'donald, co(.)"));
         assertEquals("GómezFoo, He ctor 29Q", AuthorUtils.normalizeAuthor("%$Gómez_Foo, He-ctor;  29Q."));
         assertEquals("Gómez, Hector Q", AuthorUtils.normalizeAuthor("  Gómez,\n Hector    Q "));
 
@@ -46,12 +44,41 @@ public class TestAuthorUtils extends TestCase {
 
     }
 
+    public void testNormalizeAuthorDoesNotAddSurnameCommaAfterWildcard() {
+        assertEquals("Smith", AuthorUtils.normalizeAuthor("Smith*"));
+        assertEquals("Smith", AuthorUtils.normalizeAuthor("Smith?"));
+    }
+
+    public void testApostrophesAreSearchFoldsNotWordBoundaries() {
+        for (String mark : new String[]{"'", "’", "‘", "ʼ", "ʻ", "＇"}) {
+            assertEquals("AHearn, M", AuthorUtils.normalizeAuthor("A" + mark + "Hearn, M"));
+            assertEquals("ONeill, Siobhan", AuthorUtils.normalizeAuthor("O" + mark + " Neill, Siobhan"));
+            assertEquals("t Hooft, Gerard", AuthorUtils.normalizeAuthor(mark + "t Hooft, Gerard"));
+            assertEquals("Ii, Keala", AuthorUtils.normalizeAuthor(mark + "I" + mark + "i, Ke" + mark + "ala"));
+            assertEquals("A'Hearn, M", AuthorUtils.normalizeAuthor("A" + mark + "Hearn, M", true));
+        }
+        assertEquals("DallOglio, Antonella", AuthorUtils.normalizeAuthor("Dall'Oglio, Antonella"));
+        assertEquals("Xian, Ping", AuthorUtils.normalizeAuthor("Xi'an, P'ing"));
+        assertEquals("A Hearn, M", AuthorUtils.normalizeAuthor("A Hearn, M"));
+        assertEquals("A Hearn, M", AuthorUtils.normalizeAuthor("A-Hearn, M"));
+        assertEquals("s Gravesande, Willem", AuthorUtils.normalizeAuthor("'s-Gravesande, Willem"));
+        assertEquals("q\u0301a, M", AuthorUtils.normalizeAuthor("q\u0301' a, M"));
+        check("o’neill, s", "oneill, s");
+        check("f’edorov", "fedorov,", "fiedorov,", "fyedorov,");
+    }
+
     public void testParseAuthor() throws Exception {
         HashMap<String, String> expected = new HashMap<String, String>();
         expected.put("Last", "Hoover");
         expected.put("First", "Herbert");
         expected.put("Middle", "C");
         assertEquals(expected, AuthorUtils.parseAuthor("Hoover, Herbert C."));
+    }
+
+    public void testParseAuthorWithoutNormalizationKeepsNaturalNameOrder() {
+        var name = AuthorUtils.parseAuthor("Grace Hopper", false);
+        assertEquals("Grace", name.get("First"));
+        assertEquals("Hopper", name.get("Last"));
     }
 
     public void testASCIIFolding() {
@@ -61,10 +88,62 @@ public class TestAuthorUtils extends TestCase {
         assertEquals("peissker", AuthorUtils.foldToAscii("peißker"));
     }
 
+    public void testSuffixRuleKeepsAnAlternativeAfterANonProhibitedPrecedingLetter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of("molyev,"), rule.transform("molev,", "ev,"));
+    }
+
+    public void testSuffixRuleRejectsAnAlternativeAfterAProhibitedPrecedingLetter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of(), rule.transform("drev,", "ev,"));
+    }
+
+    public void testConditionalSuffixRuleRequiresMoreThanOnePrefixCharacter() {
+        var rule = new AuthorUtils.Resolution(new String[] {"ev,", "yev,"}, "", "r");
+        assertEquals(List.of(), rule.transform("lev,", "ev,"));
+    }
+
     public void testTransliterate() {
         check("MÜLLER, BILL", "MULLER, BILL", "MUELLER, BILL");
         check("GÓMEZ, HECTOR Q", "GOMEZ, HECTOR Q");
         check("guer\u00E7o, r", "guerco, r"); // guerço,
+    }
+
+    public void testRussianNameTransliterationPreservesGivenNameBoundaries() {
+        ArrayList<String> variants = AuthorUtils.getAsciiTransliteratedVariants("krivodubski, v a");
+
+        assertTrue(variants.toString(), variants.contains("krivodubskij, v a"));
+        assertTrue(variants.toString(), variants.contains("krivodubskii, v a"));
+        assertFalse(variants.contains("krivodubskij, va"));
+    }
+
+    public void testRussianShortSuffixTerminalsResolveIndependently() {
+        assertEquals(Set.of("iev,", "yev,", "jev,"), AuthorUtils.transliterateRussianName("ev,"));
+        assertEquals(Set.of("ev,", "yev,", "jev,"), AuthorUtils.transliterateRussianName("iev,"));
+    }
+
+    public void testRussianAlternativesRequireAnAllowedPrecedingLetter() {
+        assertEquals(Set.of("ariia,", "ariya,"), AuthorUtils.transliterateRussianName("aria,"));
+        assertEquals(Set.of(), AuthorUtils.transliterateRussianName("amia,"));
+    }
+
+    public void testRussianSuffixGuardLeavesSingleLetterStemsUnexpanded() {
+        assertEquals(Set.of(), AuthorUtils.transliterateRussianName("Bia, Lee"));
+        assertEquals(
+                Set.of("briia, lee", "briya, lee"),
+                AuthorUtils.transliterateRussianName("Bria, Lee"));
+    }
+
+    public void testRussianAlternativesDoNotEmitASpacingOnlyVariant() {
+        assertEquals(
+                Set.of("iev, lee", "yev, lee", "jev, lee"),
+                AuthorUtils.transliterateRussianName("Ev,Lee"));
+    }
+
+    public void testRussianSuffixResolutionNormalizesInputBeforeTransliteration() {
+        assertEquals(
+                Set.of("anaiev, z", "anayev, z", "anajev, z"),
+                Set.copyOf(AuthorUtils.getAsciiTransliteratedVariants("ANAEV, Z")));
     }
 
     public void testRussian() {

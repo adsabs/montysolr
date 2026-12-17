@@ -19,6 +19,7 @@ package org.apache.solr.search;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Multimaps;
 import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.core.StopFilterFactory;
 import org.apache.lucene.analysis.TokenFilterFactory;
 import org.apache.lucene.index.Term;
@@ -44,6 +45,7 @@ import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.schema.FieldType;
 import org.apache.solr.util.SolrPluginUtils;
 
+import java.io.IOException;
 import java.util.*;
 
 /**
@@ -58,6 +60,14 @@ public class AqpExtendedDismaxQParser extends QParser {
      * map aliases from it to any field in our schema.
      */
     private static final String IMPOSSIBLE_FIELD_NAME = "\uFFFC\uFFFC\uFFFC";
+
+    /**
+     * The unfielded query analyzer is the common stopword policy for the
+     * field aliases below. Individual qf fields may intentionally retain a
+     * token that the content analyzer removes; such a token must not become a
+     * required clause merely because one alias retains it.
+     */
+    private static final String UNFIELDED_ANALYSIS_FIELD = "unfielded_search";
 
     /**
      * shorten the class references for utilities
@@ -103,7 +113,6 @@ public class AqpExtendedDismaxQParser extends QParser {
     public AqpExtendedDismaxQParser(String qstr, SolrParams localParams, SolrParams params, SolrQueryRequest req) {
         super(qstr, localParams, params, req);
         config = this.createConfiguration(qstr, localParams, params, req);
-        config.splitOnWhitespace = true;
     }
 
     @Override
@@ -267,6 +276,7 @@ public class AqpExtendedDismaxQParser extends QParser {
      */
     protected Query parseEscapedQuery(ExtendedSolrQueryParser up,
                                       String escapedUserQuery, ExtendedDismaxConfiguration config) throws SyntaxError {
+        up.resetUnfieldedClauseCursor();
         Query query = up.parse(escapedUserQuery);
 
         if (query instanceof BooleanQuery) {
@@ -293,13 +303,16 @@ public class AqpExtendedDismaxQParser extends QParser {
 
         Query query = null;
         try {
+            up.setUnfieldedClauseModifiers(clauses);
             up.setRemoveStopFilter(!config.stopwords);
             up.exceptions = true;
+            up.resetUnfieldedClauseCursor();
             query = up.parse(mainUserQuery);
 
             if (shouldRemoveStopFilter(config, query)) {
                 // if the query was all stop words, remove none of them
                 up.setRemoveStopFilter(true);
+                up.resetUnfieldedClauseCursor();
                 query = up.parse(mainUserQuery);
             }
         } catch (Exception e) {
@@ -885,6 +898,9 @@ public class AqpExtendedDismaxQParser extends QParser {
 
         private Map<String, Analyzer> nonStopFilterAnalyzerPerField;
         private boolean removeStopFilter;
+        // Keep modifiers attached to simple unfielded terms in source order.
+        private List<Clause> unfieldedSimpleClauses = Collections.emptyList();
+        private int unfieldedSimpleClauseCursor;
         String minShouldMatch; // for inner boolean queries produced from a single fieldQuery
 
         /**
@@ -914,6 +930,62 @@ public class AqpExtendedDismaxQParser extends QParser {
 
         public void setRemoveStopFilter(boolean remove) {
             removeStopFilter = remove;
+        }
+
+        void setUnfieldedClauseModifiers(List<Clause> clauses) {
+            List<Clause> simpleClauses = new ArrayList<>();
+            for (Clause clause : clauses) {
+                if (clause.field == null && !clause.isPhrase && !clause.hasWhitespace
+                        && simpleUnfieldedValue(clause.val, true) != null) {
+                    simpleClauses.add(clause);
+                }
+            }
+            unfieldedSimpleClauses = simpleClauses;
+            resetUnfieldedClauseCursor();
+        }
+
+        private void resetUnfieldedClauseCursor() {
+            unfieldedSimpleClauseCursor = 0;
+        }
+
+        private String simpleUnfieldedValue(String value, boolean clauseValue) {
+            if (value == null) {
+                return null;
+            }
+            if (clauseValue) {
+                while (value.endsWith("\\)")) {
+                    value = value.substring(0, value.length() - 2);
+                }
+            }
+            if (value.isEmpty()) {
+                return null;
+            }
+            for (int i = 0; i < value.length(); i++) {
+                if (!Character.isLetterOrDigit(value.charAt(i))) {
+                    return null;
+                }
+            }
+            String normalized = value.toLowerCase(Locale.ROOT);
+            if (normalized.equals("and") || normalized.equals("or")
+                    || normalized.equals("not") || normalized.equals("to")) {
+                return null;
+            }
+            return normalized;
+        }
+
+        private boolean consumeExplicitlySignedUnfieldedValue(String value) {
+            if (!IMPOSSIBLE_FIELD_NAME.equals(field) || type != QType.FIELD
+                    || unfieldedSimpleClauseCursor >= unfieldedSimpleClauses.size()) {
+                return false;
+            }
+            String normalized = simpleUnfieldedValue(value, false);
+            Clause clause = unfieldedSimpleClauses.get(unfieldedSimpleClauseCursor);
+            if (normalized == null
+                    || !normalized.equals(simpleUnfieldedValue(clause.val, true))) {
+                return false;
+            }
+            unfieldedSimpleClauseCursor++;
+            return clause.must != 0;
         }
 
         @Override
@@ -1065,6 +1137,15 @@ public class AqpExtendedDismaxQParser extends QParser {
             Alias a = aliases.get(field);
             this.validateCyclicAliasing(field);
             if (a != null) {
+                if (IMPOSSIBLE_FIELD_NAME.equals(field)
+                        && type == QType.FIELD
+                        && !removeStopFilter
+                        && (localParams == null || !localParams.getBool("aqp.exact.search", false))
+                        && !preserveUnfieldedStopwords()
+                        && !consumeExplicitlySignedUnfieldedValue(val)
+                        && !hasCanonicalTokens(val)) {
+                    return null;
+                }
                 List<Query> lst = getQueries(a);
                 if (lst == null || lst.size() == 0)
                     return getQuery();
@@ -1111,7 +1192,21 @@ public class AqpExtendedDismaxQParser extends QParser {
             Alias a = aliases.get(field);
             this.validateCyclicAliasing(field);
             if (a != null) {
-                List<Query> lst = getMultiTermQueries(a);
+                List<String> originalVals = vals;
+                boolean filterCanonicalValues = IMPOSSIBLE_FIELD_NAME.equals(field);
+                if (filterCanonicalValues) {
+                    vals = filterUnfieldedQueryValues();
+                    if (vals.isEmpty()) {
+                        vals = originalVals;
+                        return null;
+                    }
+                }
+                List<Query> lst;
+                try {
+                    lst = getMultiTermQueries(a);
+                } finally {
+                    vals = originalVals;
+                }
                 if (lst == null || lst.size() == 0) {
                     return getQuery();
                 }
@@ -1271,6 +1366,46 @@ public class AqpExtendedDismaxQParser extends QParser {
             return hascycle;
         }
 
+        private List<String> filterUnfieldedQueryValues() {
+            if (removeStopFilter
+                    || (localParams != null && localParams.getBool("aqp.exact.search", false))
+                    || preserveUnfieldedStopwords()) {
+                return vals;
+            }
+            List<String> filtered = new ArrayList<>(vals.size());
+            for (String value : vals) {
+                if (hasCanonicalTokens(value)) {
+                    filtered.add(value);
+                }
+            }
+            if (filtered.isEmpty() && !vals.isEmpty()) {
+                return vals;
+            }
+            return filtered;
+        }
+
+        private boolean preserveUnfieldedStopwords() {
+            return localParams != null
+                    && localParams.getBool("aqp.preserve.unfielded.stopwords", false);
+        }
+
+
+        private boolean hasCanonicalTokens(String text) {
+            FieldType fieldType = schema.getFieldTypeNoEx(UNFIELDED_ANALYSIS_FIELD);
+            if (fieldType == null || fieldType.getQueryAnalyzer() == null) {
+                return true;
+            }
+            try (TokenStream stream = fieldType.getQueryAnalyzer().tokenStream(
+                    UNFIELDED_ANALYSIS_FIELD, text)) {
+                stream.reset();
+                boolean hasTokens = stream.incrementToken();
+                stream.end();
+                return hasTokens;
+            } catch (IOException e) {
+                throw new RuntimeException("Unable to analyze unfielded query", e);
+            }
+        }
+
         protected List<Query> getQueries(Alias a) throws SyntaxError {
             if (a == null) return null;
             if (a.fields.size() == 0) return null;
@@ -1349,6 +1484,7 @@ public class AqpExtendedDismaxQParser extends QParser {
                     nl.add(CommonParams.Q, qs);
                     localReq = new LocalSolrQueryRequest(req.getCore(), nl);
                     QParser aqpParser = getParser(qs, "aqp", localReq);
+                    AqpAdsabsQParser.markGeneratedFieldQuery(aqpParser);
                     query = aqpParser.parse();
 
                     if (query instanceof MatchNoDocsQuery)
@@ -1404,24 +1540,18 @@ public class AqpExtendedDismaxQParser extends QParser {
             } else {
                 x = String.join(" ", vals);
             }
-            switch (type) {
-                case PHRASE:
-                    return field + ":" + "\"" + x + "\"" + (slop != 0 ? "~" + slop : "");
-                case FIELD:
-                    return field + ":" + escape(x) + (slop != 0 ? "^" + slop : "");
-                case PREFIX:
-                    return field + ":" + "\"" + escape(x) + "*\"";
-                case WILDCARD:
-                    return field + ":" + "\"" + escape(x) + "\"";
-                case FUZZY:
-                    return field + ":" + "\"" + escape(x) + "\"" + "~" + flt;
-                case RANGE:
-                    return field + ":" + (bool ? "{" : "[") +
-                            val + " TO " +
-                            val2 != null && val2.length() > 1 ? val2 : "*" +
-                            (bool2 ? "}" : "]");
-            }
-            return field + ":" + escape(x);
+            return switch (type) {
+                case PHRASE -> field + ":" + "\"" + x + "\"" + (slop != 0 ? "~" + slop : "");
+                case FIELD -> field + ":" + escape(x) + (slop != 0 ? "^" + slop : "");
+                case PREFIX -> field + ":" + "\"" + escape(x) + "*\"";
+                case WILDCARD -> field + ":" + "\"" + escape(x) + "\"";
+                case FUZZY -> field + ":" + "\"" + escape(x) + "\"" + "~" + flt;
+                case RANGE ->
+                        field + ":" + (bool ? "{" : "[") + val + " TO " + val2 != null
+                                        && val2.length() > 1
+                                ? val2
+                                : "*" + (bool2 ? "}" : "]");
+            };
         }
 
         private Query originalGetQuery() {
@@ -1485,7 +1615,7 @@ public class AqpExtendedDismaxQParser extends QParser {
             }
         }
 
-        private Analyzer noStopwordFilterAnalyzer(String fieldName) {
+        Analyzer noStopwordFilterAnalyzer(String fieldName) {
             FieldType ft = parser.getReq().getSchema().getFieldType(fieldName);
             Analyzer qa = ft.getQueryAnalyzer();
             if (!(qa instanceof TokenizerChain)) {

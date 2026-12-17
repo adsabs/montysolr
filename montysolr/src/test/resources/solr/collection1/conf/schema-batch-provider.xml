@@ -31,6 +31,14 @@
       </analyzer>
     </fieldType>
 
+    <fieldType name="author_list_collector" class="solr.TextField">
+      <analyzer type="query">
+        <tokenizer class="solr.PatternTokenizerFactory" pattern=";" group="-1"/>
+        <filter class="solr.analysis.author.AuthorNormalizeFilterFactory" keepApostrophe="true"/>
+        <filter class="solr.analysis.author.AuthorTransliterationFactory"/>
+      </analyzer>
+    </fieldType>
+
     <fieldType name="text" class="solr.TextField"
       positionIncrementGap="100">
       <analyzer type="index">
@@ -87,6 +95,8 @@
     
     <field name="author_collector" type="author_collector" 
       indexed="false" stored="false" multiValued="true" />
+    <field name="author_list_collector" type="author_list_collector"
+      indexed="false" stored="false" />
       
     <dynamicField name="*" type="text_ws" indexed="true"
       stored="true" />

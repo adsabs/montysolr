@@ -86,139 +86,136 @@ public class BatchProviderFindWordGroups extends BatchProvider {
 
             final BatchHandlerRequestQueue batchQueue = queue;
 
-            searcher.search(query, new SimpleCollector() {
-                private LeafReader reader;
-                private int processed = 0;
-                private CharTermAttribute termAtt;
-                private PositionIncrementAttribute posIncrAtt;
+            searcher.search(
+                    query,
+                    new SimpleCollector() {
+                        private LeafReader reader;
+                        private int processed = 0;
+                        private CharTermAttribute termAtt;
+                        private PositionIncrementAttribute posIncrAtt;
 
+                        @Override
+                        public void collect(int i) throws IOException {
 
-                @Override
-                public void collect(int i) throws IOException {
-
-                    if (processed % 10000 == 0) {
-                        if (batchQueue.isStopped()) { // inside, because queue is synchronized
-                            throw new IOException("Collector interrupted - stopping");
-                        }
-                    }
-
-                    if (collectedItems.size() > stopAterReaching) {
-                        return;
-                    }
-
-                    Document d;
-                    d = reader.document(i, fieldsToLoad);
-                    processed++;
-                    String tokenStr;
-                    int keepAdding = -1;
-
-
-                    for (String f : fieldsToLoad) {
-                        String[] vals = d.getValues(f);
-                        posIncrAtt = null;
-                        for (String s : vals) {
-                            //System.out.println("analyzing: " + s);
-                            LinkedList<String> tokenQueue = new LinkedList<String>();
-                            TokenStream buffer = analyzer.tokenStream(f, new StringReader(s));
-
-                            if (!buffer.hasAttribute(CharTermAttribute.class)) {
-                                continue; // empty stream
+                            if (processed % 10000 == 0) {
+                                if (batchQueue
+                                        .isStopped()) { // inside, because queue is synchronized
+                                    throw new IOException("Collector interrupted - stopping");
+                                }
                             }
 
-                            termAtt = buffer.getAttribute(CharTermAttribute.class);
-
-                            if (buffer.hasAttribute(PositionIncrementAttribute.class)) {
-                                posIncrAtt = buffer.getAttribute(PositionIncrementAttribute.class);
+                            if (collectedItems.size() > stopAterReaching) {
+                                return;
                             }
 
-                            buffer.reset();
-                            if (posIncrAtt != null) {
-                                while (buffer.incrementToken()) {
+                            Document d;
+                            d = reader.document(i, fieldsToLoad);
+                            processed++;
+                            String tokenStr;
+                            int keepAdding = -1;
 
-                                    tokenStr = termAtt.toString();
+                            for (String f : fieldsToLoad) {
+                                String[] vals = d.getValues(f);
+                                posIncrAtt = null;
+                                for (String s : vals) {
+                                    LinkedList<String> tokenQueue = new LinkedList<String>();
+                                    TokenStream buffer =
+                                            analyzer.tokenStream(f, new StringReader(s));
 
-                                    if (tokenStr.trim().equals(""))
-                                        continue;
+                                    if (!buffer.hasAttribute(CharTermAttribute.class)) {
+                                        continue; // empty stream
+                                    }
 
-                                    //System.out.println(tokenStr);
+                                    termAtt = buffer.getAttribute(CharTermAttribute.class);
 
-                                    if (posIncrAtt.getPositionIncrement() == 0) {
-                                        if (termMap.contains(tokenStr)) {
-                                            tokenQueue.removeLast();
+                                    if (buffer.hasAttribute(PositionIncrementAttribute.class)) {
+                                        posIncrAtt =
+                                                buffer.getAttribute(
+                                                        PositionIncrementAttribute.class);
+                                    }
+
+                                    buffer.reset();
+                                    if (posIncrAtt != null) {
+                                        while (buffer.incrementToken()) {
+
+                                            tokenStr = termAtt.toString();
+
+                                            if (tokenStr.trim().equals("")) continue;
+
+                                            if (posIncrAtt.getPositionIncrement() == 0) {
+                                                if (termMap.contains(tokenStr)) {
+                                                    tokenQueue.removeLast();
+                                                    tokenQueue.addLast(tokenStr);
+                                                    addEverythingLeftToRight(
+                                                            tokenQueue, collectedItems);
+                                                    keepAdding = maxlen;
+                                                }
+                                                continue;
+                                            }
+
+                                            if (tokenQueue.size() >= maxlen) {
+                                                tokenQueue.removeFirst();
+                                            }
+
                                             tokenQueue.addLast(tokenStr);
-                                            addEverythingLeftToRight(tokenQueue, collectedItems);
-                                            keepAdding = maxlen;
+
+                                            if (termMap.contains(tokenStr)) {
+                                                addEverythingLeftToRight(
+                                                        tokenQueue, collectedItems);
+                                                keepAdding = maxlen;
+                                            } else if (keepAdding-- > 0) {
+                                                addEverythingLeftToRight(
+                                                        tokenQueue, collectedItems);
+                                            }
                                         }
-                                        continue;
+                                    } else {
+                                        while (buffer.incrementToken()) {
+
+                                            tokenStr = termAtt.toString();
+
+                                            if (tokenStr.trim().equals("")) continue;
+
+                                            if (tokenQueue.size() >= maxlen) {
+                                                tokenQueue.removeFirst();
+                                            }
+
+                                            if (termMap.contains(tokenStr)) {
+                                                keepAdding = maxlen;
+                                            } else {
+                                                keepAdding--;
+                                            }
+                                        }
                                     }
-
-                                    if (tokenQueue.size() >= maxlen) {
-                                        tokenQueue.removeFirst();
-                                    }
-
-                                    tokenQueue.addLast(tokenStr);
-
-                                    if (termMap.contains(tokenStr)) {
-                                        addEverythingLeftToRight(tokenQueue, collectedItems);
-                                        keepAdding = maxlen;
-                                    } else if (keepAdding-- > 0) {
-                                        addEverythingLeftToRight(tokenQueue, collectedItems);
-                                    }
-                                }
-                            } else {
-                                while (buffer.incrementToken()) {
-
-                                    tokenStr = termAtt.toString();
-
-                                    if (tokenStr.trim().equals(""))
-                                        continue;
-
-                                    if (tokenQueue.size() >= maxlen) {
-                                        tokenQueue.removeFirst();
-                                        tokenQueue.addLast(tokenStr);
-                                    }
-
-                                    if (termMap.contains(tokenStr)) {
-                                        addEverythingLeftToRight(tokenQueue, collectedItems);
-                                        keepAdding = maxlen;
-                                    } else if (keepAdding-- > 0) {
-                                        addEverythingLeftToRight(tokenQueue, collectedItems);
-                                    }
-
+                                    buffer.close();
                                 }
                             }
-                            buffer.close();
                         }
-                    }
-                }
 
-                private void addEverythingLeftToRight(LinkedList<String> tokenQueue,
-                                                      Map<String, Integer> collectedItems) {
-                    if (tokenQueue.size() == 1 || tokenQueue.size() < maxlen)
-                        return;
+                        private void addEverythingLeftToRight(
+                                LinkedList<String> tokenQueue,
+                                Map<String, Integer> collectedItems) {
+                            if (tokenQueue.size() == 1 || tokenQueue.size() < maxlen) return;
 
-                    String key = tokenQueue.get(0);
-                    for (int i = 1; i < tokenQueue.size(); i++) {
-                        key = key + "|" + tokenQueue.get(i);
-                    }
-                    //System.out.println("adding: " + key);
-                    if (collectedItems.containsKey(key)) {
-                        collectedItems.put(key, collectedItems.get(key) + 1);
-                    } else {
-                        collectedItems.put(key, 1);
-                    }
-                }
+                            String key = tokenQueue.get(0);
+                            for (int i = 1; i < tokenQueue.size(); i++) {
+                                key = key + "|" + tokenQueue.get(i);
+                            }
+                            if (collectedItems.containsKey(key)) {
+                                collectedItems.put(key, collectedItems.get(key) + 1);
+                            } else {
+                                collectedItems.put(key, 1);
+                            }
+                        }
 
+                        public void doSetNextReader(LeafReaderContext context) {
+                            this.reader = context.reader();
+                        }
 
-                public void doSetNextReader(LeafReaderContext context) {
-                    this.reader = context.reader();
-                }
-
-                @Override
-                public ScoreMode scoreMode() {
-                    return ScoreMode.COMPLETE_NO_SCORES;
-                }
-            });
+                        @Override
+                        public ScoreMode scoreMode() {
+                            return ScoreMode.COMPLETE_NO_SCORES;
+                        }
+                    });
 
             if (collectedItems.size() > stopAterReaching) {
                 break;
@@ -242,18 +239,27 @@ public class BatchProviderFindWordGroups extends BatchProvider {
 
         });
 
-        int upperL = upperLimit == 1.0f ? 0 : colVal.size() - Math.round(colVal.size() * upperLimit);
+        int upperL = firstGroupIndex(colVal.size(), upperLimit);
         int lowerL = lowerLimit == 0.0f ? colVal.size() : colVal.size() - Math.round(colVal.size() * lowerLimit);
 
-        for (int i = upperL; i < colVal.size() && i < lowerL; i++) {
-            Entry<String, Integer> entry = colVal.get(i);
+        writeRankedGroups(colVal, upperL, lowerL, out);
+        out.close();
+    }
+
+    static void writeRankedGroups(
+            List<Entry<String, Integer>> groups, int start, int end, BufferedWriter out)
+            throws IOException {
+        for (int i = start; i < groups.size() && i < end; i++) {
+            Entry<String, Integer> entry = groups.get(i);
             out.write(entry.getKey());
             out.write("\t");
             out.write(Integer.toString(entry.getValue()));
             out.write("\n");
         }
-        out.close();
+    }
 
+    static int firstGroupIndex(int groupCount, float upperLimit) {
+        return upperLimit == 1.0f ? 0 : groupCount - Math.round(groupCount * upperLimit);
     }
 
     private Query buildQuery(List<String> terms, HashSet<String> fieldsToLoad, int maxClauses) {
@@ -288,7 +294,7 @@ public class BatchProviderFindWordGroups extends BatchProvider {
 
     private List<String> readInputFile(File input) throws IOException {
         ArrayList<String> out = new ArrayList<String>();
-        BufferedReader br = new BufferedReader(new FileReader(input));
+        BufferedReader br = openBatchInput(input);
         String line;
         while ((line = br.readLine()) != null) {
             line = line.toLowerCase().trim();
