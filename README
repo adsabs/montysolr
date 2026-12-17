@@ -57,6 +57,8 @@ You will need Java JDK 21.
  $ ./gradlew build
 ```
 
+On Windows, run `gradlew.bat build` instead of `./gradlew build`.
+
 
 DEPLOYMENT
 ==========
