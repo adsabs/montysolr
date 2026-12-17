@@ -83,7 +83,11 @@ def fingerprint(plan):
         digest.update(os.fsencode(path) + b'\0')
         if path.is_dir():
             digest.update(b'd')
-            files = sorted(f for f in path.rglob('*') if f.is_file())
+            files = sorted(
+                f
+                for f in path.rglob('*')
+                if '__pycache__' not in f.parts and f.is_file()
+            )
         elif path.is_file():
             digest.update(b'f')
             files = (path,)
@@ -196,12 +200,15 @@ def validate_runtime(runtime, state):
             )
 
 
-def prepare(state, options):
+def prepare(state, options, changed=None):
     plan_file = state / 'plan.json'
     if plan_file.exists():
         raise ValueError(
             f'{plan_file} already exists; use run, or choose a new --state.'
         )
+    if changed == {}:
+        print('Skipping PIT: no added or modified production Java lines.')
+        return False
     with tempfile.TemporaryDirectory(prefix='prepare-', dir=state) as directory:
         metadata = Path(directory) / 'classpath.json'
         subprocess.run(
@@ -222,7 +229,31 @@ def prepare(state, options):
             name for name in class_files(runtime['testClasses']) if '$' not in name
         ]
         tests = select(candidates, options.test or ['*'])
-        shards = make_shards(runtime, options.target or ['*'], options.shard_kib * 1024)
+        if changed is None:
+            shards = make_shards(
+                runtime, options.target or ['*'], options.shard_kib * 1024
+            )
+        else:
+            from pr_scope import compile_filter
+
+            tests = [test for test in tests if test not in options.exclude_test]
+            packages = {path.rpartition('/')[0].replace('/', '.') for path in changed}
+            classes = sorted(
+                name
+                for name in class_files(runtime['mainClasses'])
+                if name.rpartition('.')[0] in packages
+            )
+            if not classes:
+                print('Skipping PIT: no compiled classes for the changed Java sources.')
+                return False
+            shards = [
+                {
+                    'id': '0001',
+                    'classes': classes,
+                    'excludedMethods': [],
+                    'changedLines': changed,
+                }
+            ]
         if not tests or not shards:
             raise ValueError(
                 'Campaign must have at least one test candidate and target shard.'
@@ -235,10 +266,15 @@ def prepare(state, options):
             'tests': tests,
             'shards': shards,
         }
+        if changed is not None:
+            plan['lineFilter'] = compile_filter(
+                runtime, state / 'changed-lines', changed
+            )
         plan['fingerprint'] = fingerprint(plan)
         write_json(draft, plan)
         draft.replace(plan_file)
     print(f'Prepared {len(shards)} shards in {state}. No mutations executed.')
+    return True
 
 
 def read_plan(state):
@@ -269,6 +305,19 @@ def report_counts(attempt, shard):
             or mutation.findtext('mutatedMethod') in excluded
         ):
             raise ValueError(f'Invalid or out-of-shard mutation in {xml}')
+        if (changed := shard.get('changedLines')) is not None:
+            package = (
+                mutation.findtext('mutatedClass').rpartition('.')[0].replace('.', '/')
+            )
+            source = mutation.findtext('sourceFile')
+            source = f'{package}/{source}' if package else source
+            line = int(mutation.findtext('lineNumber', '0'))
+            if not any(
+                first <= line <= last for first, last in changed.get(source, ())
+            ):
+                raise ValueError(
+                    f'Mutation outside changed Java lines: {source}:{line} in {xml}'
+                )
         counts[status] += 1
     return counts
 
@@ -352,6 +401,9 @@ def pit_command(plan, shard, attempt):
     ]
     if shard['excludedMethods']:
         args.extend(('--excludedMethods', ','.join(shard['excludedMethods'])))
+    if 'lineFilter' in plan:
+        args.insert(1, f'-Dmontysolr.pit.changedLines={plan["lineFilter"]}')
+        args.extend(('--features', '+FCHANGEDLINES'))
     return args
 
 
@@ -513,6 +565,24 @@ def main():
         default=1800,
         help='wall-clock budget (default: 1800)',
     )
+    pr = sub.add_parser(
+        'pr', help='prepare and run PIT on changed production Java lines'
+    )
+    pr.add_argument('--base', required=True, help='base commit to compare with HEAD')
+    pr.add_argument(
+        '--threads', type=positive, default=2, help='PIT workers (default: 2)'
+    )
+    pr.add_argument(
+        '--seconds', type=positive, default=1800, help='PIT wall-clock budget'
+    )
+    pr.add_argument(
+        '--test',
+        action='append',
+        metavar='GLOB',
+        help='test class glob; repeat as needed',
+    )
+    pr.add_argument('--exclude-test', action='append', default=[], metavar='CLASS')
+    pr.set_defaults(shard=None, max_shards=1)
     options = parser.parse_args()
     state = options.state.resolve()
     signal.signal(signal.SIGTERM, interrupt)
@@ -528,6 +598,12 @@ def main():
             if options.command == 'prepare':
                 prepare(state, options)
                 return 0
+            if options.command == 'pr':
+                from pr_scope import changed_lines
+
+                changed = changed_lines(ROOT, options.base, 'montysolr/src/main/java')
+                if not prepare(state, options, changed):
+                    return 0
             return run(state, read_plan(state), options, lock_fd)
     except KeyboardInterrupt as exc:
         return 128 + (exc.args[0] if exc.args else signal.SIGINT)
