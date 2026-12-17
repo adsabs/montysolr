@@ -23,6 +23,7 @@
   <luceneMatchVersion>${tests.luceneMatchVersion:LUCENE_CURRENT}</luceneMatchVersion>
   <dataDir>${solr.data.dir:}</dataDir>
   <directoryFactory name="DirectoryFactory" class="${solr.directoryFactory:solr.ByteBuffersDirectoryFactory}"/>
+  <indexReaderFactory class="org.apache.solr.handler.TestReplicationEventListener$CommitViewReaderFactory"/>
     <indexConfig>
         <lockType>${montysolr.locktype:single}</lockType>
     </indexConfig>

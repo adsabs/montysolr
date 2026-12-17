@@ -156,7 +156,7 @@ public class CitationCacheReaderWriter {
 
     }
 
-    private OutputStreamDataOutput getOutputStream(String fname) throws FileNotFoundException {
+    OutputStreamDataOutput getOutputStream(String fname) throws FileNotFoundException {
         File f = new File(targetDir + File.separator + fname);
         if (f.exists())
             f.delete();

@@ -5,6 +5,7 @@ import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.function.ValueSource;
 import org.apache.lucene.queries.function.valuesource.ProductFloatFunction;
 import org.apache.lucene.queries.function.valuesource.QueryValueSource;
+import org.apache.lucene.queryparser.flexible.aqp.builders.AqpNearQueryNodeBuilder;
 import org.apache.lucene.queryparser.flexible.aqp.AqpAdsabsQueryTreeBuilder;
 import org.apache.lucene.queryparser.flexible.aqp.AqpQueryParser;
 import org.apache.lucene.queryparser.flexible.aqp.builders.AqpAdsabsFunctionProvider;
@@ -14,6 +15,7 @@ import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHan
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHandler.ConfigurationKeys;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpRequestParams;
 import org.apache.lucene.queryparser.flexible.aqp.parser.AqpStandardQueryConfigHandler;
+import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpNearQueryNode;
 import org.apache.lucene.queryparser.flexible.core.QueryNodeException;
 import org.apache.lucene.queryparser.flexible.core.QueryNodeParseException;
 import org.apache.lucene.queryparser.flexible.core.config.QueryConfigHandler;
@@ -21,6 +23,7 @@ import org.apache.lucene.queryparser.flexible.standard.config.PointsConfig;
 import org.apache.lucene.queryparser.flexible.standard.config.StandardQueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.standard.config.StandardQueryConfigHandler.Operator;
 import org.apache.lucene.search.*;
+import org.apache.lucene.index.IndexOptions;
 import org.apache.solr.common.SolrException;
 import org.apache.solr.common.params.CommonParams;
 import org.apache.solr.common.params.DisMaxParams;
@@ -54,6 +57,8 @@ public class AqpAdsabsQParser extends QParser {
     public static TimeZone UTC = TimeZone.getTimeZone("UTC");
     public static final Logger log = LoggerFactory
             .getLogger(AqpAdsabsQParser.class);
+    public static final String VIRTUAL_FIELDS_CONTEXT_KEY =
+            AqpAdsabsQParser.class.getName() + ".virtualFields";
 
 
     private final AqpQueryParser qParser;
@@ -112,6 +117,10 @@ public class AqpAdsabsQParser extends QParser {
                     namedParams.put(k, (String) par.getValue());
                 }
             }
+        }
+        String queryFields = solrParams.get("qf");
+        if (queryFields != null) {
+            namedParams.put("aqp.unfielded.queryFields", queryFields);
         }
 
 
@@ -208,6 +217,15 @@ public class AqpAdsabsQParser extends QParser {
                 e.printStackTrace();
             }
         }
+        if (qParser.getQueryBuilder() instanceof AqpAdsabsQueryTreeBuilder treeBuilder) {
+            treeBuilder.setBuilder(AqpNearQueryNode.class,
+                    new AqpNearQueryNodeBuilder(field -> {
+                        SchemaField schemaField = schema.getFieldOrNull(field);
+                        return schemaField != null
+                                && schemaField.indexOptions().compareTo(
+                                IndexOptions.DOCS_AND_FREQS_AND_POSITIONS) >= 0;
+                    }));
+        }
 
 
         HashMap<String, PointsConfig> ncm = new HashMap<String, PointsConfig>();
@@ -253,6 +271,8 @@ public class AqpAdsabsQParser extends QParser {
         });
 
         config.get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.VIRTUAL_FIELDS).putAll(defaultConfig.virtualFields);
+        req.getContext().put(VIRTUAL_FIELDS_CONTEXT_KEY,
+                config.get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.VIRTUAL_FIELDS));
 
         if (params.get("aqp.allow.leading_wildcard", null) != null) {
             config.set(StandardQueryConfigHandler.ConfigurationKeys.ALLOW_LEADING_WILDCARD,
@@ -400,8 +420,64 @@ public class AqpAdsabsQParser extends QParser {
         }
     }
 
+    @Override
+    public Query getHighlightQuery() throws SyntaxError {
+        return unwrapHighlightQuery(getQuery());
+    }
+
+    static Query unwrapHighlightQuery(Query query) {
+        if (query instanceof SecondOrderQuery secondOrder) {
+            return unwrapHighlightQuery(secondOrder.getQuery());
+        }
+        if (query instanceof FunctionScoreQuery functionScore) {
+            Query wrapped = unwrapHighlightQuery(functionScore.getWrappedQuery());
+            return wrapped == functionScore.getWrappedQuery()
+                    ? query
+                    : new FunctionScoreQuery(wrapped, functionScore.getSource());
+        }
+        if (query instanceof BoostQuery boost) {
+            Query wrapped = unwrapHighlightQuery(boost.getQuery());
+            return wrapped == boost.getQuery() ? query : new BoostQuery(wrapped, boost.getBoost());
+        }
+        if (query instanceof ConstantScoreQuery constantScore) {
+            Query wrapped = unwrapHighlightQuery(constantScore.getQuery());
+            return wrapped == constantScore.getQuery() ? query : new ConstantScoreQuery(wrapped);
+        }
+        if (query instanceof DisjunctionMaxQuery disjunction) {
+            List<Query> disjuncts = new ArrayList<>();
+            boolean changed = false;
+            for (Query disjunct : disjunction) {
+                Query unwrapped = unwrapHighlightQuery(disjunct);
+                disjuncts.add(unwrapped);
+                changed |= unwrapped != disjunct;
+            }
+            return changed
+                    ? new DisjunctionMaxQuery(disjuncts, disjunction.getTieBreakerMultiplier())
+                    : query;
+        }
+        if (query instanceof BooleanQuery booleanQuery) {
+            BooleanQuery.Builder builder = new BooleanQuery.Builder();
+            builder.setMinimumNumberShouldMatch(booleanQuery.getMinimumNumberShouldMatch());
+            boolean changed = false;
+            for (BooleanClause clause : booleanQuery) {
+                Query unwrapped = unwrapHighlightQuery(clause.getQuery());
+                builder.add(unwrapped, clause.getOccur());
+                changed |= unwrapped != clause.getQuery();
+            }
+            return changed ? builder.build() : query;
+        }
+        return query;
+    }
+
     public AqpQueryParser getParser() {
         return qParser;
+    }
+
+    /** Marks an internal AQP parse of a field clause assembled by another parser. */
+    public static void markGeneratedFieldQuery(QParser parser) {
+        if (parser instanceof AqpAdsabsQParser aqp) {
+            aqp.qParser.getQueryConfigHandler().set(ConfigurationKeys.GENERATED_FIELD_QUERY, true);
+        }
     }
 
     /**

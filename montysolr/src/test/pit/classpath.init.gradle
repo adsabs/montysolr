@@ -1,0 +1,27 @@
+import groovy.json.JsonOutput
+import org.gradle.api.tasks.compile.JavaCompile
+
+// Invoked explicitly by run.py; not part of the production build or normal test task.
+gradle.beforeProject { p ->
+    if (p.path != ':montysolr') return
+    p.pluginManager.withPlugin('java') {
+        def pit = p.configurations.create('localPitTools')
+        p.dependencies.add(pit.name, 'org.pitest:pitest-command-line:1.30.2')
+        p.tasks.register('preparePitClasspath') {
+            dependsOn p.tasks.named('testClasses')
+            doLast {
+                def metadata = p.tasks.named('compileJava', JavaCompile).get().javaCompiler.get().metadata
+                def toPaths = { files -> files.collect { it.absolutePath } }
+                new File(p.property('pitClasspathOutput').toString()).text = JsonOutput.toJson([
+                    jdk: metadata.installationPath.asFile.absolutePath,
+                    javaVersion: metadata.javaRuntimeVersion,
+                    pitClasspath: toPaths(pit.files),
+                    testClasspath: toPaths(p.sourceSets.test.runtimeClasspath.files),
+                    mainClasses: toPaths(p.sourceSets.main.output.classesDirs.files),
+                    testClasses: toPaths(p.sourceSets.test.output.classesDirs.files),
+                    sourceDirs: toPaths(p.sourceSets.main.java.srcDirs),
+                ])
+            }
+        }
+    }
+}

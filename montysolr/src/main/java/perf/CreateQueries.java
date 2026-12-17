@@ -58,8 +58,12 @@ public class CreateQueries {
 
         @Override
         protected boolean lessThan(TermFreq tf1, TermFreq tf2) {
-            return tf1.df < tf2.df;
+            return hasLowerDocumentFrequency(tf1, tf2);
         }
+    }
+
+    static boolean hasLowerDocumentFrequency(TermFreq tf1, TermFreq tf2) {
+        return tf1.df < tf2.df;
     }
 
     // Number of queries for each type (ie 500 BooleanOrQuery, 500 PhraseQuery, etc.):
@@ -151,13 +155,17 @@ public class CreateQueries {
 
         makeFuzzyAndRespellQueries(r, field, topTerms, queriesOut);
 
-        queriesOut.close();
+        closeQueryFiles(queriesOut, r, dir);
+    }
 
+    static void closeQueryFiles(Writer queriesOut, IndexReader r, Directory dir)
+            throws IOException {
+        queriesOut.close();
         r.close();
         dir.close();
     }
 
-    private static void makeNRQs(Random random, Writer queriesOut) throws IOException {
+    static void makeNRQs(Random random, Writer queriesOut) throws IOException {
         // Add in some numeric range queries:
         for (int idx = 0; idx < NUM_QUERIES; idx++) {
             // Seconds in the day 0..86400
@@ -168,7 +176,7 @@ public class CreateQueries {
         queriesOut.flush();
     }
 
-    private static void makePrefixQueries(TermFreq[] terms, Writer queriesOut) throws IOException {
+    static void makePrefixQueries(TermFreq[] terms, Writer queriesOut) throws IOException {
 
         final Set<String> seen = new HashSet<String>();
 
@@ -190,7 +198,7 @@ public class CreateQueries {
         queriesOut.flush();
     }
 
-    private static void makeWildcardQueries(TermFreq[] terms, Writer queriesOut) throws IOException {
+    static void makeWildcardQueries(TermFreq[] terms, Writer queriesOut) throws IOException {
 
         final Set<String> seen = new HashSet<String>();
 
@@ -212,7 +220,9 @@ public class CreateQueries {
         queriesOut.flush();
     }
 
-    private static void makeFuzzyAndRespellQueries(IndexReader r, String field, TermFreq[] topTerms, Writer queriesOut) throws IOException {
+    static void makeFuzzyAndRespellQueries(
+            IndexReader r, String field, TermFreq[] topTerms, Writer queriesOut)
+            throws IOException {
 
         System.out.println("\nFind top fuzzy/respell terms...");
         final DirectSpellChecker spellChecker = new DirectSpellChecker();
@@ -265,8 +275,13 @@ public class CreateQueries {
         queriesOut.flush();
     }
 
-
-    private static void makeAndOrQueries(Random random, TermFreq[] highFreqTerms, TermFreq[] mediumFreqTerms, TermFreq[] lowFreqTerms, Writer queriesOut) throws IOException {
+    static void makeAndOrQueries(
+            Random random,
+            TermFreq[] highFreqTerms,
+            TermFreq[] mediumFreqTerms,
+            TermFreq[] lowFreqTerms,
+            Writer queriesOut)
+            throws IOException {
 
         final Set<String> seen = new HashSet<String>();
 
@@ -416,7 +431,7 @@ public class CreateQueries {
         return topTerms;
     }
 
-    private static void processShingles(IndexReader r, String field, Writer queriesOut) throws IOException {
+    static void processShingles(IndexReader r, String field, Writer queriesOut) throws IOException {
         System.out.println("\nFind phrase queries...");
         // First pass: get high/medium freq shingles:
         final TermFreq[] topShingles = getTopTermsByDocFreq(r, field, TOP_N, true);

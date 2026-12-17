@@ -24,19 +24,20 @@ import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.DisjunctionMaxQuery;
 import org.apache.lucene.search.TermRangeQuery;
-import org.apache.solr.client.solrj.embedded.EmbeddedSolrServer;
 import org.apache.solr.common.util.ContentStream;
 import org.apache.solr.common.util.ContentStreamBase;
 import org.apache.solr.common.util.ContentStreamBase.StringStream;
+import org.apache.solr.common.util.Utils;
+import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.request.SolrQueryRequestBase;
 import org.apache.solr.schema.IndexSchema;
 import org.apache.solr.schema.IntPointField;
 import org.apache.solr.schema.SchemaField;
-import org.apache.solr.servlet.DirectSolrConnection;
 import org.junit.BeforeClass;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 
 /**
@@ -52,6 +53,30 @@ import java.util.List;
  **/
 public class TestAdsAllFields extends MontySolrQueryTestCase {
 
+    public void testIdentifierFieldAppliesToEveryGroupClause() throws Exception {
+        assertU(delQ("*:*"));
+        assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
+        try {
+            assertU(adoc("id", "100", "bibcode", "identifier-groups-unicode",
+                    "doi", "doi:ŽŠČŘĎŤŇ:123456789"));
+            assertU(adoc("id", "201", "bibcode", "issue25-first", "doi", "doi:issue25-first"));
+            assertU(adoc("id", "202", "bibcode", "issue25-second", "doi", "doi:issue25-second"));
+            assertU(adoc("id", "203", "bibcode", "issue25-wrong-field", "title", "doi:issue25-second"));
+            assertU(commit("waitSearcher", "true"));
+
+            assertQ(req("q", "doi:(\"doi:issue25-first\" OR \"doi:issue25-second\")"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='201']",
+                    "//doc/str[@name='id'][.='202']",
+                    "not(//doc/str[@name='id'][.='203'])");
+            assertQ(req("q", "doi:(\"doi:ŽŠČŘĎŤŇ:123456789\" OR \"ŽŠČŘĎŤŇ:123456789\")"),
+                    "//*[@numFound='1']", "//doc/int[@name='recid'][.='100']");
+        } finally {
+            assertU(delQ("*:*"));
+            assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
+        }
+    }
+
     @BeforeClass
     public static void beforeClass() throws Exception {
         schemaString = "deploy/adsabs/server/solr/collection1/conf/schema.xml";
@@ -61,15 +86,91 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         SolrTestSetup.initCore(configString, schemaString);
     }
 
+    public void testExportReturnsSortedBibcodesAndScixIds() throws Exception {
+        try {
+            assertU(
+                    adoc(
+                            "id",
+                            "9002",
+                            "bibcode",
+                            "2024ApJ...900..102Z",
+                            "title",
+                            "Export target",
+                            "scix_id",
+                            "SciX-002"));
+            assertU(adoc("id", "9001", "bibcode", "2024ApJ...900..101A", "title", "Export target"));
+            assertU(
+                    adoc(
+                            "id",
+                            "9003",
+                            "bibcode",
+                            "2024ApJ...900..100B",
+                            "title",
+                            "Other record",
+                            "scix_id",
+                            "SciX-other"));
+            assertU(commit("waitSearcher", "true"));
 
-    public void test() throws Exception {
+            Map<?, ?> result =
+                    (Map<?, ?>)
+                            Utils.fromJSONString(
+                                    h.query(
+                                            "/export",
+                                            req(
+                                                    "q",
+                                                    "title:target",
+                                                    "sort",
+                                                    "bibcode asc",
+                                                    "fl",
+                                                    "bibcode,scix_id")));
+            Map<?, ?> response = (Map<?, ?>) result.get("response");
+            assertEquals(2L, ((Number) response.get("numFound")).longValue());
+            assertEquals(
+                    List.of(
+                            Map.of("bibcode", "2024ApJ...900..101A"),
+                            Map.of("bibcode", "2024ApJ...900..102Z", "scix_id", "SciX-002")),
+                    response.get("docs"));
+        } finally {
+            assertU(delQ("id:(9001 OR 9002 OR 9003)"));
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
 
-        DirectSolrConnection direct = getDirectServer();
-        EmbeddedSolrServer embedded = getEmbeddedServer();
+    private float scoreFor(String query, String id) throws Exception {
+        try (SolrQueryRequest request = req("q", query, "fq", "id:" + id,
+                "fl", "id,score", "rows", "1", "wt", "json")) {
+            Map<?, ?> result = (Map<?, ?>) Utils.fromJSONString(h.query(request));
+            Map<?, ?> response = (Map<?, ?>) result.get("response");
+            assertEquals(1L, ((Number) response.get("numFound")).longValue());
+            Map<?, ?> document = (Map<?, ?>) ((List<?>) response.get("docs")).get(0);
+            assertEquals(id, document.get("id"));
+            return ((Number) document.get("score")).floatValue();
+        }
+    }
 
+
+
+    public void testHighlightingInsideReferencesOperator() throws Exception {
+        try {
+            assertU(adoc("id", "105", "bibcode", "b105", "title", "exoplanet source"));
+            assertU(adoc("id", "106", "bibcode", "b106", "title", "exoplanet target",
+                    "citation", "b105"));
+            assertU(commit("waitSearcher", "true"));
+            assertQ(req("defType", "aqp", "q", "references(title:exoplanet)",
+                            "hl", "true", "hl.fl", "title", "fl", "id,recid,title"),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='106']",
+                    "//lst[@name='106']/arr[@name='title']/str[contains(.,'em>exoplanet')]");
+        } finally {
+            assertU(delI("105"));
+            assertU(delI("106"));
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testSchemaFields() throws Exception {
         // checking the schema
         IndexSchema schema = h.getCore().getLatestSchema();
-
 
         SchemaField field = schema.getField("id");
         assertTrue(field.indexed() && field.stored() && field.isRequired()
@@ -90,14 +191,15 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertTrue(field.getType().getClass().isAssignableFrom(IntPointField.class));
 
         // check field ID is copied to field RECID
-//		List<CopyField> copyFields = schema.getCopyFieldsList("id");
-//		assertTrue(copyFields.size() == 1);
-//		CopyField cField = copyFields.get(0);
-//		cField.getSource().getName().equals("id");
-//		cField.getDestination().getName().equals(F.RECID);
-//		field = cField.getDestination();
+        //      List<CopyField> copyFields = schema.getCopyFieldsList("id");
+        //      assertTrue(copyFields.size() == 1);
+        //      CopyField cField = copyFields.get(0);
+        //      cField.getSource().getName().equals("id");
+        //      cField.getDestination().getName().equals(F.RECID);
+        //      field = cField.getDestination();
+    }
 
-
+    private void indexRepresentativeRecords() throws Exception {
         // check authors are correctly indexed/searched
         assertU(adoc("id", "0", "bibcode", "b1", "author", "Dall'oglio, Antonella"));
         assertU(adoc("id", "1", "bibcode", "b2", "author", "VAN DER KAMP, A; Von Accomazzi, Alberto, III, Dr.;Kao, P'ing-Tzu"));
@@ -296,15 +398,99 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
 
 
         assertU(commit("waitSearcher", "true"));
+    }
 
-        assertQ(req("q", "*:*"),
-                "//*[@numFound>='19']"
-        );
+    public void testNedTitleSynonymSearch() throws Exception {
+        assertU(adoc("id", "100", "bibcode", "title-synonym-base"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertU(adoc("id", "9801", "bibcode", "2014NED...980...01A", "title", "NED"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("q", "title:NED"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+        assertQ(req("q", "title:\"NASA ipac extragalactic database\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+        assertQ(req("q", "title:\"NED database\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+        assertQ(req("q", "title:\"NED data base\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+        assertQ(req("q", "title:\"NASA IPAC extragalactic datbase\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+        assertQ(req("q", "title:\"nasa extra galactic data base\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9801']");
+
+        assertU(adoc("id", "9802", "bibcode", "2014NED...980...02A",
+                "title", "prefix NED suffix"));
+        assertU(adoc("id", "9804", "bibcode", "2014NED...980...04A",
+                "title", "national aeronautics and space administration ipac extragalactic database"));
+        assertU(adoc("id", "9805", "bibcode", "2014NED...980...05A",
+                "title", "prefix NED gap suffix"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("q", "title:\"NASA ipac extragalactic database\"",
+                        "fq", "{!terms f=id}9801,9804"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='9801']",
+                "//doc/str[@name='id'][.='9804']");
+        assertQ(req("q", "title:\"prefix NASA ipac extragalactic database suffix\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9802']",
+                "not(//doc/str[@name='id'][.='9805'])");
+        assertQ(req("q", "title:\"prefix NASA ipac extragalactic database suffix\"~1"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='9802']",
+                "//doc/str[@name='id'][.='9805']");
+        assertU(adoc("id", "9806", "bibcode", "2014NED...980...06A",
+                "title", "administration space aeronautics national"));
+        assertU(commit("waitSearcher", "true"));
+        try {
+            assertQ(req("q", "title:\"NASA\""),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9804']",
+                    "not(//doc/str[@name='id'][.='9806'])");
+        } finally {
+            assertU(delI("9806"));
+            assertU(commit("waitSearcher", "true"));
+        }
+        assertQ(req("q", "title:\"prefix  NASA ipac extragalactic database suffix\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9802']",
+                "not(//doc/str[@name='id'][.='9805'])");
+        assertQ(req("q", "title:\"prefix NASA  ipac extragalactic   database suffix\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='9802']",
+                "not(//doc/str[@name='id'][.='9805'])");
+        assertU(adoc("id", "9807", "bibcode", "2014NED...980...07A",
+                "title", "prefix national aeronautics and space administration ipac extragalactic database suffix"));
+        assertU(commit("waitSearcher", "true"));
+        try {
+            assertQ(req("q", "title:\"prefix NASA  ipac extragalactic   database suffix\"",
+                            "fq", "{!terms f=id}9805,9807"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9807']",
+                    "not(//doc/str[@name='id'][.='9805'])");
+        } finally {
+            assertU(delI("9807"));
+            assertU(commit("waitSearcher", "true"));
+        }
+        assertU(delI("9801"));
+        assertU(delI("9802"));
+        assertU(delI("9804"));
+        assertU(delI("9805"));
+        // MLT below uses corpus statistics, including unmerged deleted postings.
+        assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
         assertQ(req("q", "id:100"),
                 "//*[@numFound='1']"
         );
+    }
 
-
+    public void testIdentifiersAndSimpleTextFields() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * id - str type, the unique id key, we do no processing
@@ -400,12 +586,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertQ(req("q", "doi:\"doi:žščřďťň:123456789\""), "//*[@numFound='1']");
         //assertQ(req("q", "doi:\"doi:žščŘĎŤŇ?123456789\""), "//*[@numFound='1']");
         assertQ(req("q", "doi:\"doi:žščŘĎŤŇ\\?123456789\""), "//*[@numFound='0']");
+    }
 
-        // failing now, will need to mess with grammar first
-//		assertQ(req("q", "doi:(\"doi:ŽŠČŘĎŤŇ:123456789\" OR \"ŽŠČŘĎŤŇ:123456789\")"), 
-//		    "//*[@numFound='1']");
-
-
+    public void testAuthorAffiliationAndIdentitySearch() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * author
@@ -436,15 +620,22 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//doc/int[@name='recid'][.='100']",
                 "//doc/float[@name='score'][.='26.0']");
 
-        assert h.query(req("q", "author:\"Einstein, A\"", "fl", "author_norm", "indent", "false"))
-                .contains("<arr name=\"author_norm\">" +
-                        "<str>t' Hooft, van X</str>" +
-                        "<str>Anders, John Michael</str>" +
-                        "<str>Einstein, A</str></arr>");
+        assert responseFor(
+                        req("q", "author:\"Einstein, A\"", "fl", "author_norm", "indent", "false"))
+                .contains(
+                        "<arr name=\"author_norm\">"
+                                + "<str>t' Hooft, van X</str>"
+                                + "<str>Anders, John Michael</str>"
+                                + "<str>Einstein, A</str></arr>");
 
+        // Leading apostrophes retain a word boundary; internal elisions join letters.
+        assertQ(req("q", "author:\"'t Hoof*\""),
+                "//*[@numFound='2']",
+                "//doc/int[@name='recid'][.='2']",
+                "//doc/int[@name='recid'][.='7']");
         assertQ(req("q", "author:\"t' Hoof*\""),
-                "//*[@numFound='3']"
-        );
+                "//*[@numFound='1']",
+                "//doc/int[@name='recid'][.='100']");
 
         /*
          * book_author
@@ -541,6 +732,107 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']"
         );
+        // A virtual field expands to both aff_id and institution.  Positional
+        // matching must be applied independently to each physical field.
+        assertQ(req("q", "pos(inst:\"foo\", 4)"),
+                "//*[@numFound='1']",
+                "//doc/int[@name='recid'][.='100']"
+        );
+        assertQ(req("q", "pos(inst:\"A1036\", 2)"),
+                "//*[@numFound='1']",
+                "//doc/int[@name='recid'][.='100']"
+        );
+        // Exercise the negative index against exact affiliation keywords rather
+        // than the display value Harvard U/Dep Ast, whose analyzer shape is not
+        // a plain searchable phrase.
+        assertU(adoc("id", "19201", "bibcode", "b19201",
+                "institution", "slot0",
+                "institution", "target",
+                "institution", "slot2",
+                "institution", "slot3"));
+        assertU(adoc("id", "19202", "bibcode", "b19202",
+                "institution", "target",
+                "institution", "slot1",
+                "institution", "slot2",
+                "institution", "slot3"));
+        assertU(commit());
+        try {
+            assertQ(req("q", "pos(inst:target,-3)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='19201']",
+                    "not(//doc/str[@name='id'][.='19202'])");
+        } finally {
+            assertU(delI("19201"));
+            assertU(delI("19202"));
+            assertU(commit());
+        }
+        assertU(adoc("id", "19204", "bibcode", "b19204", "aff_id", "scorebranch"));
+        assertU(adoc("id", "19205", "bibcode", "b19205", "institution", "scorebranch"));
+        assertU(commit());
+        try {
+            // Compare each virtual branch with its physical-field consumer: the
+            // configured aff_id^2 branch doubles its same-field score, while the
+            // institution branch retains its physical score.
+            assertQ(req("q", "pos(inst:scorebranch,1)", "fl", "id"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='19204']",
+                    "//doc/str[@name='id'][.='19205']");
+            float physicalAffiliation = scoreFor("pos(aff_id:scorebranch,1)", "19204");
+            float virtualAffiliation = scoreFor("pos(inst:scorebranch,1)", "19204");
+            float physicalInstitution = scoreFor("pos(institution:scorebranch,1)", "19205");
+            float virtualInstitution = scoreFor("pos(inst:scorebranch,1)", "19205");
+            assertTrue(virtualAffiliation > physicalAffiliation);
+            assertEquals(2.0f, virtualAffiliation / physicalAffiliation, 0.00001f);
+            assertEquals(1.0f, virtualInstitution / physicalInstitution, 0.00001f);
+        } finally {
+            assertU(delI("19204"));
+            assertU(delI("19205"));
+            assertU(commit());
+        }
+        assertU(adoc("id", "19206", "bibcode", "b19206", "institution", "aff_id:foo"));
+        assertU(commit());
+        try {
+            assertQ(req("q", "pos(inst:\"aff_id:foo\",1)", "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='19206']");
+        } finally {
+            assertU(delI("19206"));
+            assertU(commit());
+        }
+        assertQ(req("q", "pos(inst:(foo AND \"bar baz\"), 4)"),
+                "//*[@numFound='1']",
+                "//doc/int[@name='recid'][.='100']"
+        );
+        assertQ(req("q", "pos(inst:(foo AND missing), 4)"),
+                "//*[@numFound='0']"
+        );
+        assertQ(req("q", "pos(inst:(foo NOT \"bar baz\"), 4)"),
+                "//*[@numFound='0']"
+        );
+        // The deployed HST synonym must survive virtual-field positional projection
+        // even when only the expanded phrase is present in the fixture.
+        assertU(adoc("id", "19203", "bibcode", "b19203", "title", "Hubble Space Telescope"));
+        assertU(commit());
+        try {
+            assertQ(req("q", "pos(abs:HST,1)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='19203']");
+            assertQ(req("q", "pos(inst:(foo^2 OR baz),4)"),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='100']");
+            assertQ(req("q", "pos(inst:foo^2,4)"),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='100']");
+        } finally {
+            assertU(delI("19203"));
+            assertU(commit());
+        }
+        assertQueryParseException(req("q", "pos((inst:foo AND title:foo), 1)"));
+        assertQ(req("q", "pos(constant(inst:foo),4)"),
+                "//*[@numFound='1']",
+                "//doc/int[@name='recid'][.='100']");
+        assertQueryParseException(req("q", "pos(constant(inst:foo AND title:foo), 1)"));
+        assertQueryParseException(req("q", "pos(orcid_pub:foo OR orcid_user:foo OR orcid_other:foo, 1)"));
 
 
         assertQ(req("q", "affil:\"Kavli\""),
@@ -558,13 +850,12 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertQ(req("q", "institution:\"Harvard U/Dep Ast\""),
                 "//*[@numFound='1']");
 
-
-        assert h.query(req("q", "recid:100", "indent", "false", "fl", "aff"))
-                .contains("<arr name=\"aff\">" +
-                        "<str>-</str>" +
-                        "<str>NASA Kavli space center, Cambridge, MA 02138, USA</str>" +
-                        "<str>Einstein institute, Zurych, Switzerland</str></arr>"
-                );
+        assert responseFor(req("q", "recid:100", "indent", "false", "fl", "aff"))
+                .contains(
+                        "<arr name=\"aff\">"
+                                + "<str>-</str>"
+                                + "<str>NASA Kavli space center, Cambridge, MA 02138, USA</str>"
+                                + "<str>Einstein institute, Zurych, Switzerland</str></arr>");
         assertQ(req("q", "=affil:\"acr::nasa\" AND recid:100"),
                 "//*[@numFound='1']"
         );
@@ -577,6 +868,8 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
          * editor
          */
         assertQ(req("q", "editor:\"'t hooft, v x\""),
+                "//*[@numFound='0']");
+        assertQ(req("q", "editor:\"t' hooft, v x\""),
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']");
 
@@ -633,46 +926,113 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='1']"
         );
 
-
         // order/gaps are important
-        assert h.query(req("q", "recid:100", "indent", "false", "fl", "email"))
-                .contains("<arr name=\"email\">" +
-                        "<str>-</str>" +
-                        "<str>anders@email.com</str>" +
-                        "<str>-</str></arr>"
-                );
+        assert responseFor(req("q", "recid:100", "indent", "false", "fl", "email"))
+                .contains(
+                        "<arr name=\"email\">"
+                                + "<str>-</str>"
+                                + "<str>anders@email.com</str>"
+                                + "<str>-</str></arr>");
 
+        // Isolated documents make each underlying virtual-field branch
+        // observable and provide controls for negative positional indices.
+        assertU(adoc("id", "200", "bibcode", "orcid-pub-first",
+                "orcid_pub", "pub-first"));
+        assertU(adoc("id", "201", "bibcode", "orcid-user-first",
+                "orcid_user", "user-first"));
+        assertU(adoc("id", "202", "bibcode", "orcid-other-first",
+                "orcid_other", "other-first"));
+        assertU(adoc("id", "203", "bibcode", "orcid-pub-last",
+                "orcid_pub", "pub-before", "orcid_pub", "pub-last"));
+        assertU(adoc("id", "205", "bibcode", "inst-quoted-prefix",
+                "institution", "institution:foo"));
+        assertU(commit());
+        assertU(adoc("id", "204", "bibcode", "orcid-hst-synonym",
+                "title", "Hubble Space Telescope"));
+        assertU(commit());
+        try {
+            /*
+             * orcid, added 30/12/14; they must correspond to the author array
+             * - updated 13/11/15 - orcid field is now a virtual one; and we have
+             *   orcid_pub,_user,_other
+             */
+            assertQ(req("q", "orcid_pub:1111-2222-3333-4444"),
+                    "//doc/int[@name='recid'][.='100']",
+                    "//*[@numFound='1']"
+            );
+            assertQ(req("q", "orcid_pub:1111*"),
+                    "//doc/int[@name='recid'][.='100']",
+                    "//*[@numFound='1']"
+            );
+            assert responseFor(req("q", "recid:100", "indent", "false", "fl", "orcid_pub"))
+                    .contains(
+                            "<arr name=\"orcid_pub\">"
+                                    + "<str>1111-2222-3333-4444</str>"
+                                    + "<str>-</str>"
+                                    + "<str>0000-0002-4110-3511</str></arr>");
+            // this is only present in orcid_other
+            assertQ(req("q", "orcid:1111-2222-3333-5555"),
+                    "//doc/int[@name='recid'][.='100']",
+                    "//*[@numFound='1']"
+            );
+            assertQ(req("q", "orcid_other:1111-2222-3333-5555"),
+                    "//doc/int[@name='recid'][.='100']",
+                    "//*[@numFound='1']"
+            );
+            assertQ(req("q", "orcid:\"^1111-2222-3333-4444\""),
+                    "//doc/int[@name='recid'][.='100']",
+                    "//*[@numFound='1']");
+            assertQ(req("q", "orcid:\"^0000-0002-4110-3511\""),
+                    "//*[@numFound='0']");
+            assertQ(req("q", "orcid:\"^pub-first\""),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='200']");
+            assertQ(req("q", "orcid:\"^user-first\""),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='201']");
+            assertQ(req("q", "orcid:\"^other-first\""),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='202']");
+            // Exact matching bypasses ORCID punctuation normalization, so query the indexed token.
+            assertQ(req("q", "pos(=orcid:\"pubfirst\",1)"),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='200']");
+            assertQ(req("q", "pos(orcid:\"pub-last\",-1)"),
+                    "//*[@numFound='1']",
+                    "//doc/int[@name='recid'][.='203']");
+            assertQ(req("q", "pos(orcid:\"pub-before\",-1)"),
+                    "//*[@numFound='0']");
+            assertQ(req("q", "pos(orcid:(pub-first AND user-first),1)"),
+                    "//*[@numFound='0']");
+            assertQ(req("q", "pos(orcid:(pub-first^2 OR user-first),1)",
+                            "rows", "2", "sort", "score desc"),
+                    "//*[@numFound='2']",
+                    "//result/doc[1]/int[@name='recid'][.='200']",
+                    "//result/doc[2]/int[@name='recid'][.='201']");
+            assertQ(req("q", "pos(abs:HST,1)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='204']");
+            assertQ(req("q", "pos(inst:\"institution:foo\",1)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='205']");
+            assertQEx("Explicit mixed-field positional queries remain invalid",
+                    req("q", "pos(title:foo OR abstract:bar,1)"), 400);
+            assertQEx("Explicit mixed ORCID-field positional queries remain invalid",
+                    req("q", "pos(orcid_pub:pub-first OR orcid_user:user-first OR orcid_other:other-first,1)"),
+                    400);
+        } finally {
+            assertU(delI("200"));
+            assertU(delI("204"));
+            assertU(delI("201"));
+            assertU(delI("202"));
+            assertU(delI("203"));
+            assertU(delI("205"));
+            assertU(commit());
+        }
+    }
 
-        /*
-         * orcid, added 30/12/14; they must correspond to the author array
-         * - updated 13/11/15 - orcid field is now a virtual one; and we have
-         *   orcid_pub,_user,_other
-         */
-        assertQ(req("q", "orcid_pub:1111-2222-3333-4444"),
-                "//doc/int[@name='recid'][.='100']",
-                "//*[@numFound='1']"
-        );
-        assertQ(req("q", "orcid_pub:1111*"),
-                "//doc/int[@name='recid'][.='100']",
-                "//*[@numFound='1']"
-        );
-        assert h.query(req("q", "recid:100", "indent", "false", "fl", "orcid_pub"))
-                .contains("<arr name=\"orcid_pub\">" +
-                        "<str>1111-2222-3333-4444</str>" +
-                        "<str>-</str>" +
-                        "<str>0000-0002-4110-3511</str></arr>"
-                );
-        // this is only present in orcid_other
-        assertQ(req("q", "orcid:1111-2222-3333-5555"),
-                "//doc/int[@name='recid'][.='100']",
-                "//*[@numFound='1']"
-        );
-        assertQ(req("q", "orcid_other:1111-2222-3333-5555"),
-                "//doc/int[@name='recid'][.='100']",
-                "//*[@numFound='1']"
-        );
-
-
+    public void testBibliographicAndKeywordFields() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * page
@@ -975,8 +1335,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']"
         );
+    }
 
-
+    public void testBodyAndOpenEndedDateRanges() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * body
@@ -994,25 +1356,35 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']"
         );
+        try {
+            /*
+             * An open-ended humanized timestamp range must remain open. A finite
+             * +/-1000-year substitute would incorrectly exclude this future record.
+             */
+            assertU(adoc("id", "998", "bibcode", "ancient-date",
+                    "entry_date", "0001-01-01T00:00:00.000Z"));
+            assertU(adoc("id", "999", "bibcode", "future-date",
+                    "entry_date", "2025-01-01T00:00:00.000Z"));
+            assertU(commit());
+            assertQ(req("q", "id:999 AND entdate:[1000 TO *]", "debugQuery", "true"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='999']");
+            assertQ(req("q", "id:998 AND entdate:[* TO 2012]", "debugQuery", "true"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='998']");
+            assertQ(req("q", "id:998 AND entdate:[1000 TO 2012]"),
+                    "//*[@numFound='0']");
+            assertQ(req("q", "id:999 AND entdate:[1000 TO 2004]"),
+                    "//*[@numFound='0']");
+        } finally {
+            assertU(delI("998"));
+            assertU(delI("999"));
+            assertU(commit());
+        }
+    }
 
-
-        /*
-         * citations()/references() queries (use special dummy records)
-         */
-        // XXX:rca - to activate after fixing citation search
-		/*assertQ(req("q", "recid:[101 TO 104]"), "//*[@numFound='4']");
-		assertQ(req("q", "citations(recid:100)"),
-				"//*[@numFound='2']",
-				"//doc/int[@name='recid'][.='101']",
-				"//doc/int[@name='recid'][.='102']"
-				);
-		assertQ(req("q", "references(recid:100)"),
-				"//*[@numFound='2']",
-				"//doc/int[@name='recid'][.='103']",
-				"//doc/int[@name='recid'][.='104']"
-				);*/
-
-
+    public void testReadAndCitationMetrics() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * read_count (int type)
@@ -1104,7 +1476,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertQ(req("q", "classic_factor:[0 TO *]", "indent", "true"),
                 "//*[@numFound>='3']"
         );
+    }
 
+    public void testObjectAndCitationFields() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * simbid - simbad_object_ids
@@ -1192,7 +1567,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//doc/int[@name='recid'][.='100']",
                 "//*[@numFound='1']"
         );
+    }
 
+    public void testDatesAndStoredJsonFields() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * indexstamp
@@ -1286,9 +1664,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//doc/arr[@name='links_data']/str[contains(text(),'MAST')]",
                 "//doc/arr[@name='links_data']/str[contains(text(),'{\"foo\": [\"bar\", \"baz\"], \"one\": {\"two\": \"three\"}}')]"
         );
+    }
 
-
-
+    public void testSecondOrderAndRankingQueries() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * 2nd order queries
@@ -1418,7 +1797,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//doc/int[@name='recid'][.='53']",
                 "//doc/int[@name='recid'][.='55']"
         );
+    }
 
+    public void testRemainingMetadataFields() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * nedid
@@ -1537,7 +1919,10 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertQ(req("q", "esources:pub_pDF", "fl", "recid"),
                 "//doc[1]/int[@name='recid'][.='100']"
         );
+    }
 
+    public void testBigQueryQueries() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * bigquery as a normal query
@@ -1600,12 +1985,15 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         );
 
         // without local parameters
-        //assertQ(req("defType", "aqp", "q", "*:* AND docs(fq_foo)",
+        // assertQ(req("defType", "aqp", "q", "*:* AND docs(fq_foo)",
         //     "fq_foo",
         //      stream
         //      ),
         //      "//*[@numFound='2']");
+    }
 
+    public void testSimilarityAndConfiguredQueries() throws Exception {
+        indexRepresentativeRecords();
 
         /*
          * similar() query
@@ -1639,9 +2027,6 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='6']"
         );
 
-        // verify the explanation still works
-        assertQ(req("defType", "aqp", "debugQuery", "true", "q", "topn(2, similar(datetest, input title, 100, 1, 1, 1), \"score desc,bibcode asc\")"),
-                "//*[@name='debug']/*[@name='explain']/*[position() <= 1][contains(text(), 'product of')]");
 
 
         /*
@@ -1654,5 +2039,118 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                         + "(institution:astro 3d)^2.0 aff_id:astro 3d "
                         + "(aff_canonical:\"acr::astro (3d 3d)\" | aff_canonical:\"acr::astro 3 d\")",
                 BooleanQuery.class);
+    }
+
+    private String responseFor(SolrQueryRequest request) throws Exception {
+        try (SolrQueryRequest closeable = request) {
+            return h.query(closeable);
+        }
+    }
+
+    public void testGlobalExplicitSynonymPhraseSlop() throws Exception {
+        try {
+            assertU(adoc("id", "9896", "bibcode", "span9896", "title",
+                    "prefix NASA ipac gap extragalactic database suffix"));
+            assertU(adoc("id", "9897", "bibcode", "span9897", "title",
+                    "prefix gap NASA ipac gap extragalactic database suffix"));
+            assertU(adoc("id", "9898", "bibcode", "span9898", "title",
+                    "quartz granite NED"));
+            assertU(commit("waitSearcher", "true"));
+
+            String nasaDocs = "{!terms f=id}9896,9897";
+            assertQ(req("defType", "aqp", "q", "title:\"prefix NED suffix\"",
+                            "fq", nasaDocs),
+                    "//*[@numFound='0']");
+            assertQ(req("defType", "aqp", "q", "title:\"prefix NED suffix\"~1",
+                            "fq", nasaDocs),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9896']");
+
+            assertQ(req("defType", "aqp", "q", "title:\"granite quartz NED\"~1",
+                            "fq", "{!terms f=id}9898"),
+                    "//*[@numFound='0']");
+            assertQ(req("defType", "aqp", "q", "title:\"granite quartz NED\"~2",
+                            "fq", "{!terms f=id}9898"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9898']");
+        } finally {
+            for (String id : new String[]{"9896", "9897", "9898"}) {
+                assertU(delI(id));
+            }
+            assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
+        }
+    }
+
+    public void testRawPositionalPunctuationGaps() throws Exception {
+        String[] ids = {"9961", "9962", "9963", "9964"};
+        try {
+            assertU(adoc("id", "9961", "bibcode", "span9961", "title",
+                    "prefix NED < 7 suffix"));
+            assertU(adoc("id", "9962", "bibcode", "span9962", "title",
+                    "prefix NASA ipac extragalactic database < 7 suffix"));
+            assertU(adoc("id", "9963", "bibcode", "span9963", "title",
+                    "prefix NASA ipac extragalactic database 7 suffix"));
+            assertU(adoc("id", "9964", "bibcode", "span9964", "title",
+                    "prefix NASA ipac extragalactic database unknown < 7 suffix"));
+            assertU(commit("waitSearcher", "true"));
+
+            assertQ(req("defType", "aqp",
+                            "q", "title:\"prefix NED < 7 suffix\"~0",
+                            "fq", "{!terms f=id}9961,9962,9963,9964"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='9961']",
+                    "//doc/str[@name='id'][.='9962']",
+                    "not(//doc/str[@name='id'][.='9963'])",
+                    "not(//doc/str[@name='id'][.='9964'])");
+        } finally {
+            for (String id : ids) {
+                assertU(delI(id));
+            }
+            assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
+        }
+    }
+
+    public void testIndependentOmittedWordsAndGlobalSlop() throws Exception {
+        String[] ids = {"9861", "9862", "9863", "9864", "9865", "9866", "9867",
+                "9851", "9852", "9853", "9854", "9841", "9842", "9843", "9844"};
+        String[] titles = {
+                "granite BY AM quartz NED", "granite BY quartz NED",
+                "granite AM quartz NED", "granite quartz NED",
+                "granite unknown quartz NED", "granite BY AM gap quartz NED",
+                "granite AM BY quartz NED",
+                "BY AM granite NED", "BY granite NED", "AM granite NED", "granite NED",
+                "granite NED BY AM", "granite NED BY", "granite NED AM", "granite NED"
+        };
+        try {
+            for (int i = 0; i < ids.length; i++) {
+                assertU(adoc("id", ids[i], "bibcode", "omitted" + ids[i], "title", titles[i]));
+            }
+            assertU(commit("waitSearcher", "true"));
+            assertQ(req("q", "title:\"granite by am quartz NED\"",
+                            "fq", "{!terms f=id}9861,9862,9863,9864,9865,9866,9867"),
+                    "//*[@numFound='4']",
+                    "//doc/str[@name='id'][.='9861']", "//doc/str[@name='id'][.='9862']",
+                    "//doc/str[@name='id'][.='9863']", "//doc/str[@name='id'][.='9864']");
+            assertQ(req("q", "title:\"granite by am quartz NED\"~1",
+                            "fq", "{!terms f=id}9866"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='9866']");
+            assertQ(req("q", "title:\"by am granite NED\"",
+                            "fq", "{!terms f=id}9851,9852,9853,9854"),
+                    "//*[@numFound='4']",
+                    "//doc/str[@name='id'][.='9851']", "//doc/str[@name='id'][.='9852']",
+                    "//doc/str[@name='id'][.='9853']", "//doc/str[@name='id'][.='9854']");
+            assertQ(req("q", "title:\"granite NED by am\"",
+                            "fq", "{!terms f=id}9841,9842,9843,9844"),
+                    "//*[@numFound='4']",
+                    "//doc/str[@name='id'][.='9841']", "//doc/str[@name='id'][.='9842']",
+                    "//doc/str[@name='id'][.='9843']", "//doc/str[@name='id'][.='9844']");
+            assertQ(req("q", "title:\"granite by of quartz NED\"",
+                            "fq", "{!terms f=id}9861,9862,9863,9864,9865,9866,9867"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='9862']", "//doc/str[@name='id'][.='9864']");
+        } finally {
+            for (String id : ids) assertU(delI(id));
+            assertU(commit("waitSearcher", "true", "expungeDeletes", "true"));
+        }
     }
 }

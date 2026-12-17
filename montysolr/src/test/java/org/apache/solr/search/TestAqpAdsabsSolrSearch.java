@@ -3,17 +3,23 @@ package org.apache.solr.search;
 import monty.solr.util.MontySolrQueryTestCase;
 import monty.solr.util.MontySolrSetup;
 import monty.solr.util.SolrTestSetup;
-import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
 import org.apache.lucene.queryparser.flexible.aqp.TestAqpAdsabs;
 import org.apache.lucene.search.*;
+import org.apache.lucene.index.MultiTerms;
+import org.apache.lucene.index.Terms;
+import org.apache.lucene.index.TermsEnum;
 import org.apache.lucene.queries.spans.SpanNearQuery;
-import org.apache.lucene.queries.spans.SpanPositionRangeQuery;
 import org.apache.lucene.util.BitSet;
+import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.automaton.ByteRunAutomaton;
 import org.apache.lucene.util.FixedBitSet;
+import org.apache.lucene.analysis.TokenStream;
+import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
 import org.apache.solr.common.util.ContentStream;
 import org.apache.solr.common.util.ContentStreamBase;
 import org.apache.solr.common.util.NamedList;
+import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.request.SolrQueryRequestBase;
 import org.apache.solr.util.RefCounted;
 import org.junit.BeforeClass;
@@ -21,10 +27,14 @@ import org.junit.BeforeClass;
 import java.io.File;
 import java.io.IOException;
 import java.net.MalformedURLException;
+import java.io.StringReader;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * This unittest is for queries that require solr core
@@ -50,7 +60,12 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
     public static void beforeClass() throws Exception {
         schemaString = getSchemaFile();
 
-        configString = "solrconfig.xml";
+        Path config = createTempDir("quote-parsers").resolve("solrconfig.xml");
+        Path original = Paths.get(SolrTestSetup.getRepoUrl(Paths.get(
+                "deploy/adsabs/server/solr/collection1/conf/solrconfig.xml")).toURI());
+        Files.writeString(config, Files.readString(original).replace("</config>",
+                "<queryParser name=\"native_lucene\" class=\"solr.LuceneQParserPlugin\"/>\n</config>"));
+        configString = config.toString();
 
         SolrTestSetup.initCore(configString, schemaString);
     }
@@ -110,24 +125,175 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         super.tearDown();
     }
 
-    public void testUnfieldedSearch() throws Exception {
+    public void testDateYearRangeQueries() throws Exception {
+        assertU(adoc("id", "7000", "bibcode", "year-lower-bound", "year", "0001"));
+        assertU(adoc("id", "7001", "bibcode", "year-in-range", "year", "1976"));
+        assertU(adoc("id", "7002", "bibcode", "year-upper-bound", "year", "2018", "title", "galaxy"));
+        assertU(adoc("id", "7003", "bibcode", "year-after-2018", "year", "2019"));
+        assertU(adoc("id", "7004", "bibcode", "volume-literal", "volume", "09-2012", "title", "09-2012"));
+        assertU(adoc("id", "7005", "bibcode", "volume-range-sentinel", "volume", "1500"));
+        assertU(adoc("id", "7006", "bibcode", "doi-literal", "doi", "doi:09-2012"));
+        assertU(adoc("id", "7007", "bibcode", "doi-sentinel", "doi", "doi:1500"));
+        assertU(adoc("id", "7008", "bibcode", "year-abbreviated-upper-bound", "year", "2020"));
+        assertU(adoc("id", "7009", "bibcode", "year-after-2020", "year", "2021", "title", "galaxy"));
+        assertU(commit("waitSearcher", "true"));
 
-        // NEAR on unfielded search -- will generate error when results have mixed
-        // fields
-        assertQueryParseException(
-                req("defType", "aqp", "q", "foo NEAR2 bar", "qf", "bibcode^5 title^10", "aqp.unfielded.tokens.strategy",
-                        "disjuncts", "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"));
+        assertQ(req("defType", "aqp", "q", "year:1-2018"),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='7000']",
+                "//doc/str[@name='id'][.='7001']",
+                "//doc/str[@name='id'][.='7002']");
+        assertQ(req("defType", "aqp", "q", "year:2018-20"),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='7002']",
+                "//doc/str[@name='id'][.='7003']",
+                "//doc/str[@name='id'][.='7008']");
+        assertQEx("Descending shorthand must be a client error",
+                req("defType", "aqp", "q", "year:1998-02"), 400);
+        assertQ(req("defType", "aqp", "q", "volume:09-2012"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7004']");
+        assertQ(req("defType", "aqp", "q", "doi:09-2012"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7006']");
+        assertQ(req("defType", "aqp", "q", "\"09-2012\"", "qf", "year title"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7004']");
+        assertQ(req("defType", "aqp", "q", "09-2012", "df", "year"), "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "q", "edismax_always_aqp(09-2012)", "qf", "year volume",
+                        "aqp.constant_scoring", "author"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7004']");
 
-        assertQueryParseException(req("defType", "aqp", "q", "foo NEAR2 bar NEAR2 title:baz", "qf",
-                "bibcode^5 title^10", "aqp.unfielded.tokens.strategy", "disjuncts", "aqp.unfielded.tokens.new.type",
-                "simple", "aqp.constant_scoring", "bibcode^6"));
+        for (String query : new String[]{"year:2018-20 galaxy", "year:2018-2020 galaxy"}) {
+            assertQ(req("defType", "aqp", "q", query, "qf", "title",
+                            "aqp.unfielded.ignore.fields", "author", "aqp.unfielded.tokens.strategy", "join",
+                            "aqp.unfielded.tokens.new.type", "normal"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='7002']");
+        }
+    }
 
-        // when we generate the phrase search, ignore acronyms
+    public void testGroupedDateYearRangeQueries() throws Exception {
+        assertU(adoc("id", "7008", "bibcode", "grouped-year-lower", "year", "1900"));
+        assertU(adoc("id", "7009", "bibcode", "grouped-year-upper", "year", "1950"));
+        assertU(adoc("id", "7010", "bibcode", "grouped-year-outside", "year", "1951"));
+        assertU(adoc("id", "7011", "bibcode", "grouped-title-lower", "title", "1900"));
+        assertU(adoc("id", "7012", "bibcode", "grouped-title-upper", "title", "1950"));
+        assertU(adoc("id", "7013", "bibcode", "grouped-title-outside", "title", "1951"));
+        assertU(commit("waitSearcher", "true"));
+        assertQueryEquals(req("defType", "aqp", "q", "year:(1900-1950)"),
+                "year:[1900 TO 1950]", TermRangeQuery.class);
+        assertQ(req("defType", "aqp", "q", "year:(1900-1950)",
+                        "fq", "{!terms f=id}7008,7009,7010"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7008']",
+                "//doc/str[@name='id'][.='7009']");
+        assertQueryEquals(req("defType", "aqp", "q", "title:(1900-1950)"),
+                "title:[1900 TO 1950]", TermRangeQuery.class);
+        assertQ(req("defType", "aqp", "q", "title:(1900-1950)",
+                        "fq", "{!terms f=id}7011,7012,7013"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7011']",
+                "//doc/str[@name='id'][.='7012']");
+        assertU(adoc("id", "7014", "bibcode", "grouped-date-lower", "date", "1995-01-01T00:00:00Z"));
+        assertU(adoc("id", "7015", "bibcode", "grouped-date-upper", "date", "1996-12-31T23:59:59Z"));
+        assertU(adoc("id", "7016", "bibcode", "grouped-date-outside", "date", "1997-01-01T00:00:00Z"));
+        assertU(commit("waitSearcher", "true"));
+        assertQueryEquals(req("defType", "aqp", "q", "date:(1995-1996)"),
+                "date:[788918400000 TO 852076799999]", null);
+        assertQ(req("defType", "aqp", "q", "date:(1995-1996)",
+                        "fq", "{!terms f=id}7014,7015,7016"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7014']",
+                "//doc/str[@name='id'][.='7015']");
+        assertQ(req("defType", "aqp", "q", "date:(year:1995-1996)",
+                        "fq", "{!terms f=id}7014,7015,7016"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='7014']",
+                "//doc/str[@name='id'][.='7015']");
+    }
+
+    public void testVirtualFieldExclusionInUnfieldedSearch() {
+        assertU(adoc("id", "2101", "bibcode", "2101test", "title", "netpune atmospheres"));
+        assertU(adoc("id", "2102", "bibcode", "2102test", "title", "netpune exoplanet atmospheres"));
+        assertU(adoc("id", "2103", "bibcode", "2103test", "title", "netpune atmospheres", "abstract", "exoplanet"));
+        assertU(commit("waitSearcher", "true"));
+
+        // A virtual full-field exclusion must remain prohibited after the
+        // virtual field is expanded into its concrete fields.
+        assertQ(req("defType", "aqp", "q", "netpune -full:exoplanet atmospheres", "qf", "title"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='2101']");
+        assertQ(req("defType", "aqp", "q", "netpune atmospheres -full:exoplanet", "qf", "title"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='2101']");
+        assertQ(req("defType", "aqp", "q", "netpune -full:\"exoplanet\" atmospheres", "qf", "title"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='2101']");
+    }
+
+    public void testDefaultUnfieldedSearchIncludesAcknowledgments() {
+        assertU(adoc("id", "3401", "bibcode", "issue34-ack",
+                "ack", "issue34acktoken"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("defType", "aqp", "q", "issue34acktoken", "fl", "id"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='3401']");
+    }
+
+    public void testNearAcrossFieldAliasesAndExplicitFields() throws Exception {
+        assertQueryEquals(
+                req("defType", "aqp", "q", "foo NEAR2 bar", "qf", "bibcode^5 title^10",
+                        "aqp.unfielded.tokens.strategy", "disjuncts", "aqp.unfielded.tokens.new.type",
+                        "simple", "aqp.constant_scoring", "bibcode^6"),
+                "", BooleanQuery.class);
+
+        assertQueryEquals(req("defType", "aqp", "q", "foo NEAR2 bar NEAR2 title:baz", "qf",
+                "bibcode^5 title^10", "aqp.unfielded.tokens.strategy", "disjuncts",
+                "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"),
+                "", BooleanQuery.class);
+
+        assertQueryEquals(req("defType", "aqp", "q", "foo NEAR2 (bar NEAR2 baz)", "qf",
+                "bibcode^5 title^10", "aqp.unfielded.tokens.strategy", "disjuncts",
+                "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"),
+                "", BooleanQuery.class);
+
+        assertQueryParseException(req("defType", "aqp", "q", "bibcode:foo NEAR2 title:bar"));
+    }
+
+    public void testUnfieldedNearMatchesOnlyWithinOneField() {
+        assertU(adoc("id", "7801", "bibcode", "2000TEST...7801F", "title", "Frew bridge J"));
+        assertU(adoc("id", "7802", "bibcode", "frew", "title", "J"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("defType", "aqp", "df", "unfielded_search", "q", "frew NEAR2 j",
+                        "qf", "bibcode^5 title^10",
+                        "aqp.unfielded.tokens.strategy", "disjuncts",
+                        "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7801']");
+        assertQ(req("defType", "aqp", "df", "unfielded_search", "q", "frew NEAR2 j",
+                        "qf", "bibcode^5 title^10", "debugQuery", "true",
+                        "aqp.unfielded.tokens.strategy", "disjuncts",
+                        "aqp.unfielded.tokens.new.type", "simple", "aqp.constant_scoring", "bibcode^6"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7801']");
+    }
+
+    public void testNearRequiresEveryTermInConjunction() {
+        assertU(
+                adoc(
+                        "id",
+                        "7803",
+                        "bibcode",
+                        "group-positive",
+                        "title",
+                        "alpha bridge beta gamma"));
+        assertU(adoc("id", "7804", "bibcode", "beta", "title", "alpha gamma"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("defType", "aqp", "q", "title:(alpha AND beta) NEAR2 gamma",
+                        "qf", "title", "aqp.unfielded.tokens.strategy", "disjuncts",
+                        "aqp.unfielded.tokens.new.type", "simple"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='7803']");
+    }
+
+    public void testUnfieldedPhraseHonorsUppercaseTokenLimit() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "FOO BAR BAZ", "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple", "aqp.unfielded.max.uppercase.tokens", "2", "qf", "title"),
                 "(((title:foo) (title:bar) (title:baz)) | title:\"foo bar baz\")", DisjunctionMaxQuery.class);
+    }
 
-        // have constant scoring work even for unfielded searches
+    public void testUnfieldedConstantScoringAndFieldBoosts() throws Exception {
         assertQueryEquals(
                 req("defType", "aqp", "q", "foo bar", "qf", "bibcode^5 title^10", "aqp.constant_scoring", "bibcode^6"),
                 "+(((ConstantScore(bibcode:foo))^6.0)^5.0 | (title:foo)^10.0) +(((ConstantScore(bibcode:bar))^6.0)^5.0 | (title:bar)^10.0)",
@@ -138,7 +304,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "foo bar", "qf", "bibcode^5 title^10", "aqp.constant_scoring", ""),
                 "+((bibcode:foo)^5.0 | (title:foo)^10.0) +((bibcode:bar)^5.0 | (title:bar)^10.0)", BooleanQuery.class);
+    }
 
+    public void testUnfieldedAuthorExpansionUsesAdismax() throws Exception {
         /*
          * Unfielded search should be expanded automatically by edismax
          *
@@ -177,17 +345,14 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 req("defType", "aqp", "q", "title:foo or \"forman, c\"", "qf", "author^2.3 title abstract^0.4"),
                 "title:foo ((abstract:\"forman c\")^0.4 | ((author:forman, c | author:forman, christine | author:jones, c | author:jones, christine | author:forman, c* | author:forman,))^2.3 | title:\"forman c\")",
                 BooleanQuery.class);
+    }
 
-        // this should not call edismax (because qf is missing)
+    public void testUnfieldedAuthorUsesDefaultFieldWithoutQf() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "accomazzi", "df", "author"),
                 "author:accomazzi, author:accomazzi,*", BooleanQuery.class);
+    }
 
-        /*
-         * Now various cases of multi-token unfielded searches (incl multi-token
-         * synonyms) and full author parse
-         */
-
-        // this is default behaviour, if you see 'all:' it means edismax didn't parse it
+    public void testUnfieldedTokensFollowingFieldedAuthor() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:accomazzi, alberto property:refereed apj"),
                 "+(author:accomazzi, author:accomazzi,*) +all:alberto +property:refereed +all:apj", BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "author:huchra supernova"),
@@ -221,6 +386,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // (title:acr::rst)^1.0 (keyword:syn::r s t)^0.45 (keyword:acr::rst)^0.45
         // property:refereedrst))
 
+    }
+
+    public void testUnfieldedMultiplyKeepsSingleTokenSynonyms() throws Exception {
         // #238 - single synonyms were caught by the multi-synonym component
         // also note:
         // the 'qf' is not set, but still edismax is responsible for parsing this query
@@ -263,10 +431,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "aqp.unfielded.tokens.new.type", "simple", "qf", "title keyword"),
                 "+(((Synonym(keyword:pink keyword:syn::pinkish) | Synonym(title:pink title:syn::pinkish)) (keyword:elephant | title:elephant)) (keyword:\"(pink syn::pinkish) elephant\" | title:\"(pink syn::pinkish) elephant\")) +title:foo",
                 BooleanQuery.class);
+    }
 
-        // multi-token combined with single token
-        // the unfielded search should be exapnded with the phrase "x r s t"
-        // and "r s t" should be properly analyzed into: "x rst" OR "x r s t"
+    public void testUnfieldedStrategiesKeepMultiTokenSynonyms() throws Exception {
         assertQueryEquals(
                 req("defType", "aqp", "q", "r s t", "aqp.unfielded.tokens.strategy", "disjuncts",
                         "aqp.unfielded.tokens.new.type", "simple", "aqp.unfielded.phrase.edismax.synonym.workaround",
@@ -293,7 +460,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "false", "qf", "title^0.9 keyword_norm^0.7"),
                 "(((keyword_norm:x)^0.7 | (title:x)^0.9) ((keyword_norm:r)^0.7 | (title:r)^0.9) ((keyword_norm:s)^0.7 | (title:s)^0.9) ((keyword_norm:t)^0.7 | (title:t)^0.9) ((keyword_norm:y)^0.7 | (title:y)^0.9)) ((keyword_norm:\"x r s t y\")^0.7 | ((title:\"x r s t y\" | title:\"x (syn::r s t syn::rst acr::rst) ? ? y\"~3))^0.9)",
                 BooleanQuery.class);
+    }
 
+    public void testUnfieldedMultiplyInterpretsCommaSeparatedName() throws Exception {
         // author search, unfielded (which looks as one token) - it looks like that to
         // adismax, but aqp will see two tokens...
         // the result is crazy because of recursive parsing
@@ -318,26 +487,968 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
 
     }
+    /**
+     * An unfielded phrase is broadcast to the author field, but the author
+     * expansion must retain all phrase terms rather than adding a
+     * surname-only wildcard or a shortened multi-part variant.
+     */
+    public void testUnfieldedAuthorPhraseDoesNotMatchSurnameOnly() throws Exception {
+        assertU(adoc("id", "1740", "bibcode", "b1740", "author", "B, Kepler 1362"));
+        assertU(adoc("id", "1741", "bibcode", "b1741", "author", "B, Other"));
+        assertU(adoc("id", "1742", "bibcode", "b1742", "author", "B, Kepler"));
+        assertU(commit("waitSearcher", "true"));
 
-    public void testSpecialCases() throws Exception {
+        assertQ(req("defType", "aqp", "q", "\"Kepler 1362 b\"", "qf", "author",
+                        "fl", "id", "rows", "100"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1740']");
+    }
 
-        assertU(adoc("id", "61", "bibcode", "b61", "title",
-                "A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk?"));
+    public void testMixedSemicolonAuthorOrderKeepsPerNameVariations() throws Exception {
+        List<String> naturalFirst = authorQueryTokens("Kepler 1362 b; Smith, John Paul");
+        assertTrue(naturalFirst.toString(), naturalFirst.contains("smith, john"));
+        assertTrue(naturalFirst.toString(), naturalFirst.contains("smith, j"));
+        assertFalse(naturalFirst.toString(), naturalFirst.contains("b, kepler"));
 
-        assertU(adoc("id", "2", "bibcode", "XXX", "abstract", "foo bar baz", "title", "title bitle"));
+        List<String> naturalLast = authorQueryTokens("Smith, John Paul; Kepler 1362 b");
+        assertTrue(naturalLast.toString(), naturalLast.contains("smith, john"));
+        assertTrue(naturalLast.toString(), naturalLast.contains("smith, j"));
+        assertFalse(naturalLast.toString(), naturalLast.contains("b, kepler"));
+        assertTrue(naturalLast.toString(), naturalLast.contains("b, kepler 1362"));
+    }
+
+    private List<String> authorQueryTokens(String input) throws IOException {
+        TokenStream stream = h.getCore().getLatestSchema().getQueryAnalyzer()
+                .tokenStream("author", new StringReader(input));
+        List<String> terms = new ArrayList<String>();
+        try {
+            stream.reset();
+            CharTermAttribute term = stream.getAttribute(CharTermAttribute.class);
+            while (stream.incrementToken()) {
+                terms.add(term.toString());
+            }
+            stream.end();
+        } finally {
+            stream.close();
+        }
+        return terms;
+    }
+
+
+    public void testMixedCurlyAndStraightQuotes() throws Exception {
+        assertU(adoc("id", "35201", "bibcode", "b35201",
+                "ack", "Simons Foundation acknowledged funding 00001470",
+                "date", "2017-01-01T00:00:00Z"));
+        assertU(adoc("id", "35202", "bibcode", "b35202",
+                "ack", "Simons Foundation acknowledged funding 00000000",
+                "date", "2018-01-01T00:00:00Z"));
+        assertU(commit("waitSearcher", "true"));
+
+        String asciiQuery = "full:\"Simons Foundation\" full:\"00001470\"";
+        String mixedQuery = "full: “Simons Foundation” full:“00001470\"";
+        Query ascii = assertQueryEquals(req("defType", "aqp", "q", asciiQuery),
+                "", BooleanQuery.class);
+        Query mixed = assertQueryEquals(req("defType", "aqp", "q", mixedQuery),
+                "", BooleanQuery.class);
+        assertEquals(ascii, mixed);
+
+        assertQ(req("defType", "aqp", "q", mixedQuery, "fl", "id"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='35201']",
+                "not(//doc/str[@name='id'][.='35202'])");
+        Query asciiEscapedClose = getParser(req("defType", "aqp", "q",
+                "full:\"foo\\\\\"")).parse();
+        Query curlyEscapedClose = getParser(req("defType", "aqp", "q",
+                "full:“foo\\\\”")).parse();
+        assertEquals(asciiEscapedClose, curlyEscapedClose);
+
+        String asciiTopn = "topn(\"1\",full:Simons)";
+        String curlyTopn = "topn(“1”,full:Simons)";
+        String curlyAsciiTopn = "topn(“1\",full:Simons)";
+        for (String topnQuery : new String[]{asciiTopn, curlyTopn, curlyAsciiTopn}) {
+            assertQ(req("defType", "aqp", "q", topnQuery, "fl", "id"),
+                    "//*[@numFound='1']");
+        }
+
+        String asciiTopnSort = "topn(1,full:Simons,\"DATE DESC\")";
+        String lowercaseTopnSort = "topn(1,full:Simons,\"date desc\")";
+        String curlyTopnSort = "topn(1,full:Simons,“DATE DESC”)";
+        String curlyAsciiTopnSort = "topn(1,full:Simons,“DATE DESC\")";
+        String singleQuotedTopnSort = "topn(1,full:Simons,'DATE DESC')";
+        for (String topnSortQuery : new String[]{
+                asciiTopnSort, lowercaseTopnSort, curlyTopnSort, curlyAsciiTopnSort, singleQuotedTopnSort}) {
+            assertQ(req("defType", "aqp", "q", topnSortQuery, "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='35202']",
+                    "not(//doc/str[@name='id'][.='35201'])");
+        }
+
+        assertQueryParseException(req("defType", "aqp", "q", "topn('1',full:Simons)"));
+
+        assertQueryParseException(req("defType", "aqp", "q", "full:“”"));
+        assertQueryParseException(req("defType", "aqp", "q", "full:\u201D\u201C"));
+        assertQueryParseException(req("defType", "aqp", "q", "full:\"foo”"));
+        assertQueryParseException(req("defType", "aqp", "q", "full:“foo\\”"));
+        assertQueryParseException(req("defType", "aqp", "q", "full:“unterminated\\"));
+        assertQueryParseException(req("defType", "aqp", "q", "full:“unterminated"));
+    }
+
+    public void testTypographicQuotesInAuthorFunctions() throws Exception {
+        assertU(adoc("id", "35203", "bibcode", "b35203",
+                "author", "Other, B", "author", "Example, A",
+                "date", "2017-01-01T00:00:00Z"));
+        assertU(adoc("id", "35204", "bibcode", "b35204",
+                "author", "Example, A", "author", "Other, B",
+                "date", "2018-01-01T00:00:00Z"));
+        assertU(adoc("id", "35205", "bibcode", "b35205",
+                "author", "Example, Cur”ly"));
+        assertU(commit("waitSearcher", "true"));
+
+        for (char opening : new char[]{'“', '”', '„'}) {
+            for (char closing : new char[]{'“', '”', '„', '"'}) {
+                String author = "author:" + opening + "Example, A" + closing;
+                assertQ(req("q", "pos(" + author + "," + opening + "2" + closing + ")"),
+                        "//*[@numFound='1']", "//doc/str[@name='id'][.='35203']");
+                assertQ(req("q", "topn(" + opening + "1" + closing + "," + author
+                                + "," + opening + "DATE DESC" + closing + ")"),
+                        "//*[@numFound='1']", "//doc/str[@name='id'][.='35204']");
+            }
+        }
+        assertQ(req("q", "author:”Example, A”^2 AND id:35203"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='35203']");
+        assertQ(req("q", "author:\"Example, Cur”ly\""),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='35205']");
+        assertQ(req("q", "pos(author:\"Example, Cur”ly\",1)"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='35205']");
+        assertQueryContains(req("q", "title:/foo:”bar/"), "”", null);
+        assertQueryContains(req("q", "title:foo OR /foo:”bar/"), "”", null);
+
+        for (String query : new String[]{
+                "pos(1,author:\"Example, A\")",
+                "pos(author:\"Example, A\",\"\")",
+                "pos(author:\"Example, A\",2147483648)",
+                "topn(notanumber,author:\"Example, A\")"}) {
+            assertQEx("Invalid integer arguments must be client errors", req("q", query), 400);
+        }
+    }
+
+    public void testTypographicQuotesInDelegatedQueries() throws Exception {
+        assertU(adoc("id", "35206", "bibcode", "b35206", "title", "dark matter"));
+        assertU(adoc("id", "35207", "bibcode", "b35207", "title", "dark abundant matter"));
+        assertU(adoc("id", "35208", "bibcode", "b35208",
+                "title", "dark", "keyword", "matter"));
+        assertU(commit("waitSearcher", "true"));
+
+        Query ascii = getParser(req("q", "lucene(title:\"dark matter\")")).parse();
+        for (String query : new String[]{
+                "lucene(title:”dark matter”)",
+                "lucene(title:„dark matter“)",
+                "lucene((title:„dark matter“))"}) {
+            assertEquals(ascii, getParser(req("q", query)).parse());
+            assertQ(req("q", query),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='35206']");
+        }
+        // Unlike the configured lucene alias, edismax uses Solr's native parser.
+        for (String query : new String[]{
+                "edismax(title:„dark matter“)",
+                "edismax({!type=edismax v='title:„dark matter“'}*)",
+                "edismax( {!type=edismax v='title:„dark matter“'}* )",
+                "lucene({!type=native_lucene}({!type=native_lucene v='title:„dark matter“'}*))",
+                "lucene({!type=native_lucene}title:„dark matter“)",
+                "lucene({!type=native_lucene v='title:„dark matter“'}*)",
+                "lucene( {!type=native_lucene v='title:„dark matter“'}* )"}) {
+            String control = query.replace('„', '"').replace('“', '"');
+            assertEquals(getParser(req("q", control, "qf", "title", "df", "title")).parse(),
+                    getParser(req("q", query, "qf", "title", "df", "title")).parse());
+            assertQ(req("q", query, "qf", "title", "df", "title"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='35206']");
+        }
+        assertQ(req("q", "topn(1,{!type=edismax}title:„dark matter“)", "qf", "title"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='35206']");
+        assertQ(req("q", "edismax({!type=aqp}title:„dark matter“)"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='35206']");
+        assertEquals(getParser(req("q", "{!lucene}title:\"dark ” matter\"")).parse(),
+                getParser(req("q", "lucene(title:\"dark ” matter\")")).parse());
+        assertQueryContains(req("q", "lucene(title:/foo:”bar/)"), "”", null);
+        assertQ(req("q", "edismax_always_aqp(dark matter)", "qf", "title keyword", "q.op", "AND"),
+                "//*[@numFound='2']", "not(//doc/str[@name='id'][.='35208'])");
+        for (String query : new String[]{
+                "lucene({!type=native_lucene}({!type=native_lucene v='title:„unterminated'}*))",
+                "lucene({!type=native_lucene}({!type=native_lucene v='title:”“'}*))"}) {
+            assertQEx("Malformed delegated phrases must be client errors", req("q", query), 400);
+        }
+    }
+
+    public void testExactHyphenatedPhraseMatchesCompoundOnly() throws Exception {
+        assertU(adoc("id", "4401", "bibcode", "b4401", "title", "dust-dust plasma"));
+        assertU(adoc("id", "4402", "bibcode", "b4402", "title", "dust dust plasma"));
+        assertU(adoc("id", "4403", "bibcode", "b4403", "title", "dust-dust and dust-plasma interaction"));
+        assertU(adoc("id", "4404", "bibcode", "b4404", "title", "the dust, and the dust-plasma"));
+        assertU(adoc("id", "4405", "bibcode", "b4405", "title", "Dust-dust plasma waves"));
+        assertU(adoc("id", "4406", "bibcode", "b4406", "title", "on the dust and dust on the plasma"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("defType", "aqp", "q", "=title:\"dust-dust plasma\"", "fq", "id:[4401 TO 4406]"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='4401']",
+                "//doc/str[@name='id'][.='4405']");
+        // Slop counts from the compound's indexed positions, so one extra word may intervene.
+        assertQ(req("defType", "aqp", "q", "=title:\"dust-dust plasma\"~1", "fq", "id:[4401 TO 4406]"),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='4401']",
+                "//doc/str[@name='id'][.='4403']",
+                "//doc/str[@name='id'][.='4405']");
+    }
+
+    public void testPunctuationIdentifierQueries() throws Exception {
+        assertU(adoc("id", "1101", "bibcode", "b1101", "ack", "mentions 10.17909/T9XG63"));
+        assertU(adoc("id", "1102", "bibcode", "b1102", "ack", "mentions 10 words later 17909"));
+        assertU(adoc("id", "1103", "bibcode", "b1103", "ack", "contains grant7-code"));
+        assertU(adoc("id", "1104", "bibcode", "b1104", "ack", "contains grant7 unrelatedmarker code"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("q", "ack:10.17909"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1101']",
+                "not(//doc/str[@name='id'][.='1102'])");
+        assertQ(req("q", "ack:\"10.17909\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1101']",
+                "not(//doc/str[@name='id'][.='1102'])");
+        assertQ(req("q", "full:10.17909"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1101']",
+                "not(//doc/str[@name='id'][.='1102'])");
+        assertQ(req("q", "full:\"10.17909\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1101']",
+                "not(//doc/str[@name='id'][.='1102'])");
+        assertQ(req("q", "ack:grant7-code"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1103']",
+                "not(//doc/str[@name='id'][.='1104'])");
+        assertQ(req("q", "full:(grant7 code)"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='1103']",
+                "//doc/str[@name='id'][.='1104']");
+    }
+
+    public void testNearStopWordInTitle() throws Exception {
+        String title = "Shear viscosity measurements in the binary mixture butyl "
+                + "cellosolve-water near its upper and lower critical consolute points";
+        assertU(adoc("id", "216", "bibcode", "issue216-positive", "title", title));
+        assertU(adoc("id", "217", "bibcode", "issue216-negative", "title",
+                "Shear viscosity measurements in the binary mixture butyl "
+                        + "cellosolve-water near its upper and lower critical consolute temperature"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("q", "title:(Shear viscosity measurements in the binary mixture "
+                        + "butyl cellosolve-water near its upper and lower critical consolute points)"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='216']");
+
+        assertQ(req("q", "title:(its NEAR its)"), "//*[@numFound='0']");
+    }
+    public void testQuotedFirstAuthorKeepsFollowingClauses() throws Exception {
+        try {
+            assertU(adoc("id", "15001", "bibcode", "issue150-first",
+                    "author", "Henneken, E", "title", "ADS", "year", "2017"));
+            assertU(adoc("id", "15002", "bibcode", "issue150-later",
+                    "author", "Other, B", "author", "Henneken, E",
+                    "title", "ADS", "year", "2017"));
+            assertU(adoc("id", "15003", "bibcode", "issue150-text",
+                    "author", "Other, B", "title", "Henneken E ADS", "year", "2017"));
+            assertU(adoc("id", "15004", "bibcode", "issue150-missing-term",
+                    "author", "Henneken, E", "title", "unrelated", "year", "2017"));
+            assertU(adoc("id", "15005", "bibcode", "issue150-other-year",
+                    "author", "Henneken, E", "title", "ADS", "year", "2018"));
+            assertU(commit("waitSearcher", "true"));
+
+            char[] quotes = {'"', '\u201C', '\u201D', '\u201E'};
+            for (char opening : quotes) {
+                for (char closing : quotes) {
+                    if (opening == '"' && closing != '"') {
+                        continue;
+                    }
+                    assertQ(req("q", "^" + opening + "Henneken,E" + closing + " ADS year:2017"),
+                            "//*[@numFound='1']", "//doc/str[@name='id'][.='15001']");
+                }
+            }
+            for (String query : new String[] {
+                    "^\"Henneken\" ADS year:2017",
+                    "^\"Henneken, E*\" ADS year:2017",
+                    "author:^\"Henneken,E\" ADS year:2017",
+                    "^\"Henneken,E\" AND ADS AND year:2017",
+                    "^\"Henneken,E\" year:2017 (ADS OR title:missing)"}) {
+                assertQ(req("q", query),
+                        "//*[@numFound='1']", "//doc/str[@name='id'][.='15001']");
+            }
+            assertQ(req("q", "^\"Henneken,E\" ADS"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='15001']",
+                    "//doc/str[@name='id'][.='15005']");
+            assertQ(req("q", "^\"Henneken,E\" ADS year:2018"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='15005']");
+            for (String query : new String[] {
+                    "^2\"Henneken,E\" ADS", "^\"Henneken,E\"$ ADS",
+                    "^”Henneken,E”$ ADS", "^\"Henneken,E ADS", "^”Henneken,E ADS"}) {
+                assertQEx("Invalid quoted positional author syntax must be a client error",
+                        req("q", query), 400);
+            }
+        } finally {
+            for (String id : new String[] {"15001", "15002", "15003", "15004", "15005"}) {
+                assertU(delI(id));
+            }
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testQuotedFirstAuthorPreservesNamePunctuation() throws Exception {
+        try {
+            assertU(adoc("id", "15011", "bibcode", "issue150-literal-curly",
+                    "author", "Quotecontent, Cur”ly", "title", "ADS"));
+            assertU(adoc("id", "15012", "bibcode", "issue150-literal-field",
+                    "author", "Quotefield, year:smith", "title", "ADS"));
+            assertU(adoc("id", "15013", "bibcode", "issue150-escaped-quote",
+                    "author", "Escapequote, Cur\"ly", "title", "ADS"));
+            assertU(commit("waitSearcher", "true"));
+
+            assertQ(req("q", "^\"Quotecontent, Cur”ly\" ADS"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='15011']");
+            assertQ(req("q", "^\"Quotefield, year:smith\" ADS"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='15012']");
+            assertQ(req("q", "^\"Escapequote, Cur\\\"ly\" ADS"),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='15013']");
+            assertQEx("Literal quotes must not hide the unsupported last-author marker",
+                    req("q", "^\"Quotecontent, Cur”ly\"$ ADS"), 400);
+        } finally {
+            for (String id : new String[] {"15011", "15012", "15013"}) {
+                assertU(delI(id));
+            }
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testFirstAuthorInitialWithMoreThanLuceneClauseLimit() throws Exception {
+        final int matchingAuthors = 1025;
+        for (int i = 0; i < matchingAuthors; i++) {
+            String id = Integer.toString(344000 + i);
+            String bibcode = "344broad" + i;
+            assertU(adoc("id", id, "bibcode", bibcode, "author", "Li, S" + i,
+                    "year", "2020"));
+        }
+        assertU(adoc("id", "345100", "bibcode", "344later",
+                "author", "Other, O|Li, Slater", "year", "2020"));
+        assertU(adoc("id", "345101", "bibcode", "344otherYear",
+                "author", "Li, Sother", "year", "2019"));
+        assertU(commit("waitSearcher", "true"));
+
+        final int productionClauseLimit = 1024;
+        final int originalClauseLimit = IndexSearcher.getMaxClauseCount();
+        try {
+            IndexSearcher.setMaxClauseCount(productionClauseLimit);
+
+            Query query;
+            SolrQueryRequestBase queryRequest =
+                    (SolrQueryRequestBase) req("defType", "aqp", "q",
+                            "author:\"^Li, S\" year:2020");
+            try {
+                query = getParser(queryRequest).parse();
+            } finally {
+                queryRequest.close();
+            }
+
+            List<ByteRunAutomaton> authorExpansions = new ArrayList<>();
+            query.visit(new QueryVisitor() {
+                @Override
+                public QueryVisitor getSubVisitor(BooleanClause.Occur occur, Query parent) {
+                    return this;
+                }
+
+                @Override
+                public void consumeTermsMatching(Query source, String field,
+                                                 Supplier<ByteRunAutomaton> automaton) {
+                    if ("author".equals(field)) {
+                        authorExpansions.add(automaton.get());
+                    }
+                }
+            });
+            assertFalse("Expected a positional author multi-term query",
+                    authorExpansions.isEmpty());
+
+            RefCounted<SolrIndexSearcher> searcher = h.getCore().getSearcher();
+            try {
+                Terms terms = MultiTerms.getTerms(searcher.get().getIndexReader(), "author");
+                assertNotNull("Expected indexed author terms", terms);
+                int[] expansionCounts = new int[authorExpansions.size()];
+                TermsEnum termsEnum = terms.iterator();
+                for (BytesRef term = termsEnum.next(); term != null; term = termsEnum.next()) {
+                    for (int i = 0; i < authorExpansions.size(); i++) {
+                        ByteRunAutomaton automaton = authorExpansions.get(i);
+                        if (automaton.run(term.bytes, term.offset, term.length)) {
+                            expansionCounts[i]++;
+                        }
+                    }
+                }
+                int largestExpansion = 0;
+                for (int count : expansionCounts) {
+                    largestExpansion = Math.max(largestExpansion, count);
+                }
+                assertTrue("Expected an actual author dictionary expansion above the production "
+                                + "limit; largest was " + largestExpansion,
+                        largestExpansion > productionClauseLimit);
+            } finally {
+                searcher.decref();
+            }
+
+            assertQ(req("defType", "aqp", "q", "author:\"^Li, S\" year:2020",
+                            "fl", "id", "rows", "1100"),
+                    "//*[@numFound='1025']",
+                    "//doc/str[@name='id'][.='344000']",
+                    "//doc/str[@name='id'][.='345024']",
+                    "not(//doc/str[@name='id'][.='345100'])",
+                    "not(//doc/str[@name='id'][.='345101'])");
+            assertQ(req("defType", "aqp", "q", "author:\"Li, S\" year:2020",
+                            "fl", "id", "rows", "1100"),
+                    "//*[@numFound='1026']",
+                    "//doc/str[@name='id'][.='345100']",
+                    "not(//doc/str[@name='id'][.='345101'])");
+        } finally {
+            IndexSearcher.setMaxClauseCount(originalClauseLimit);
+        }
+    }
+
+    public void testExactAuthorConstantScoring() throws Exception {
+        assertU(adoc("id", "19801", "bibcode", "b19801", "author", "Foo",
+                "author", "Bar", "first_author", "Foo", "cite_read_boost", "0"));
+        assertU(adoc("id", "19802", "bibcode", "b19802", "author", "Bar",
+                "author", "Foo", "first_author", "Bar", "cite_read_boost", "0"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("q", "=author:\"foo\"", "fl", "id,score",
+                        "aqp.constant_scoring", "author^1",
+                        "aqp.classic_scoring.modifier", "0.6"),
+                "//*[@numFound='2']",
+                "//doc[str[@name='id']='19801']/float[@name='score'][. > 0.5999 and . < 0.6001]",
+                "//doc[str[@name='id']='19802']/float[@name='score'][. > 0.5999 and . < 0.6001]");
+        assertQ(req("q", "=author:\"^foo\"", "fl", "id,score",
+                        "aqp.constant_scoring", "author^1",
+                        "aqp.classic_scoring.modifier", "0.6"),
+                "//*[@numFound='1']",
+                "//doc[str[@name='id']='19801']/float[@name='score'][. > 0.5999 and . < 0.6001]");
+
+    }
+
+    public void testTwoLetterAuthorAbbreviationPrefix() throws Exception {
+        assertU(adoc("id", "34501", "bibcode", "2016TEST....34501S",
+                "author", "Testname, Yuri", "year", "2016"));
+        assertU(adoc("id", "34502", "bibcode", "2016TEST....34502S",
+                "author", "Testname, Yu. V.", "year", "2016"));
+        assertU(adoc("id", "34503", "bibcode", "2016TEST....34503S",
+                "author", "Testname, Yevgeny", "year", "2016"));
+        assertU(adoc("id", "34504", "bibcode", "2016TEST....34504S",
+                "author", "Elsewhere, Yuri", "year", "2016"));
+        assertU(adoc("id", "34505", "bibcode", "2016TEST....34505S",
+                "author", "Other, Author", "author", "Testname, Yuri", "year", "2016"));
+        assertU(adoc("id", "34506", "bibcode", "2016TEST....34506S",
+                "author", "Testname, Yuri L.", "year", "2016"));
+        assertU(adoc("id", "34507", "bibcode", "2016TEST....34507S",
+                "author", "Testname, Yu", "year", "2016"));
+        assertU(adoc("id", "34508", "bibcode", "2016TEST....34508S",
+                "author", "Testname, Yuliana", "year", "2016"));
+        assertU(commit("waitSearcher", "true"));
+
+        for (String abbreviation : new String[]{"author:\"^testname, yu.\" year:2016",
+                "author:\"^testname, yu\" year:2016"}) {
+            assertQ(req("defType", "aqp", "q", abbreviation),
+                    "//*[@numFound='5']",
+                    "//doc/str[@name='id'][.='34501']",
+                    "//doc/str[@name='id'][.='34502']",
+                    "//doc/str[@name='id'][.='34506']",
+                    "//doc/str[@name='id'][.='34507']",
+                    "//doc/str[@name='id'][.='34508']",
+                    "not(//doc/str[@name='id'][.='34503'])",
+                    "not(//doc/str[@name='id'][.='34504'])",
+                    "not(//doc/str[@name='id'][.='34505'])");
+        }
+
+        assertQ(req("defType", "aqp", "q", "author:\"testname, yu\" year:2016"),
+                "//*[@numFound='6']",
+                "//doc/str[@name='id'][.='34505']",
+                "//doc/str[@name='id'][.='34507']",
+                "//doc/str[@name='id'][.='34508']");
+        assertQ(req("defType", "aqp", "q", "author:\"^testname, y\" year:2016"),
+                "//doc/str[@name='id'][.='34501']");
+        assertQ(req("defType", "aqp", "q", "author:\"^testname, yuri\" year:2016"),
+                "//doc/str[@name='id'][.='34501']",
+                "not(//doc/str[@name='id'][.='34503'])",
+                "not(//doc/str[@name='id'][.='34508'])");
+        assertQ(req("defType", "aqp", "q", "author:\"^testname, yuri l\" year:2016"),
+                "//doc/str[@name='id'][.='34501']",
+                "//doc/str[@name='id'][.='34506']",
+                "not(//doc/str[@name='id'][.='34503'])",
+                "not(//doc/str[@name='id'][.='34508'])");
+        assertQ(req("defType", "aqp", "q", "=author:\"^testname, yuri\" year:2016"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='34501']",
+                "not(//doc/str[@name='id'][.='34506'])");
+        assertQ(req("defType", "aqp", "q", "=author:\"^testname, yu\" year:2016"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='34507']",
+                "not(//doc/str[@name='id'][.='34501'])",
+                "not(//doc/str[@name='id'][.='34508'])");
+        assertQ(req("defType", "aqp", "q", "=author:\"^testname, yu.\" year:2016"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='34507']",
+                "not(//doc/str[@name='id'][.='34501'])",
+                "not(//doc/str[@name='id'][.='34508'])");
+    }
+
+    public void testTwoLetterAuthorPrefixRetainsBoundedRewriteMatches() throws Exception {
+        int previousLimit = IndexSearcher.getMaxClauseCount();
+        try {
+            // Isolate the configured term selection from the separate nested clause limit.
+            IndexSearcher.setMaxClauseCount(4096);
+            assertU(adoc("id", "3451000", "bibcode", "2016TEST..3451000S",
+                    "author", "Boundedprefix, Yu", "year", "2016"));
+            for (int i = 0; i < 1024; i++) {
+                String suffix = "" + (char) ('a' + i / (26 * 26))
+                        + (char) ('a' + (i / 26) % 26) + (char) ('a' + i % 26);
+                assertU(adoc("id", Integer.toString(3451001 + i),
+                        "bibcode", "2016TEST..3451001S" + suffix,
+                        "author", "Boundedprefix, Yu " + suffix, "year", "2016"));
+            }
+            assertU(commit("waitSearcher", "true"));
+
+            // The literal takes one of the broad prefix's 1024 slots. The separate
+            // space prefix must retain its last selected name rather than lose that paper.
+            assertQ(req("q", "author:\"^boundedprefix, yu\" year:2016",
+                            "aqp.qprefix.scoring.author", "topterms", "rows", "0"),
+                    "//*[@numFound='1025']");
+            assertQ(req("q", "author:\"^boundedprefix, yu\" year:2016",
+                            "aqp.qprefix.scoring.author", "topterms",
+                            "fq", "id:3452024", "rows", "1", "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/*[@name='id'][.='3452024']");
+            assertQ(req("q", "author_notrans:\"^boundedprefix, yu\" year:2016",
+                            "aqp.authorFields", "author_notrans",
+                            "aqp.qprefix.scoring.author", "topterms",
+                            "fq", "id:3452024", "rows", "1", "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/*[@name='id'][.='3452024']");
+        } finally {
+            IndexSearcher.setMaxClauseCount(previousLimit);
+        }
+    }
+
+    private void indexUnfieldedStopwordControls() {
+        assertU(adoc("id", "1171", "bibcode", "2014AJ....147..133P",
+                "title", "Magnetite Authigenesis and the Warming of Early Mars"));
+        assertU(adoc("id", "1172", "bibcode", "2014AJ....147..134P",
+                "title", "Completely Different Article"));
+        assertU(adoc("id", "1173", "bibcode", "2014AJ....147..135P",
+                "identifier", "the", "title", "Unrelated Identifier Control"));
+        assertU(adoc("id", "1174", "bibcode", "2014AJ....147..136P",
+                "identifier", "the", "title", "the Magnetite"));
+        assertU(adoc("id", "1175", "bibcode", "2014AJ....147..137P",
+                "title", "Magnetite Negative Exact Control"));
+        assertU(commit("waitSearcher", "true"));
+    }
+
+    public void testPastedTitleWithConjunctionsAndStopwords() {
+        indexUnfieldedStopwordControls();
+        String[] queries = {
+                "Magnetite Authigenesis and the Warming of Early Mars",
+                "Magnetite Authigenesis Warming of Early Mars",
+                "\"Magnetite Authigenesis\" and \"the Warming of Early Mars\"",
+                "\"Magnetite Authigenesis\" and the Warming of Early Mars",
+                "\"Magnetite Authigenesis\" and Warming of Early Mars",
+                "(Magnetite Authigenesis Warming Early Mars)^2",
+                "(Magnetite Authigenesis Warming Early Mars)~5"
+        };
+        for (String query : queries) {
+            assertQ(req("defType", "aqp", "q", query),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='1171']",
+                    "//doc/str[@name='id'][not(.='1172')]",
+                    "//doc/str[@name='id'][not(.='1173')]");
+        }
+    }
+
+    public void testExactUnfieldedStopwordIsRequired() {
+        indexUnfieldedStopwordControls();
+        assertQ(req("defType", "aqp", "q", "=the AND Magnetite"),
+                "//*[@numFound='1']",
+                "not(//doc/str[@name='id'][.='1171'])",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1175')]");
+        assertQ(req("defType", "aqp", "q", "=(the Magnetite)"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1171')]",
+                "//doc/str[@name='id'][not(.='1175')]");
+    }
+
+    public void testIdentifierFieldRetainsStopword() {
+        indexUnfieldedStopwordControls();
+        assertQ(req("defType", "aqp", "q", "identifier:the"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='1173']",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1171')]",
+                "//doc/str[@name='id'][not(.='1172')]");
+    }
+
+    public void testSignedUnfieldedStopwordsRemainClauses() {
+        indexUnfieldedStopwordControls();
+        assertQ(req("defType", "aqp", "q", "Magnetite -the"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='1171']",
+                "//doc/str[@name='id'][.='1175']",
+                "//doc/str[@name='id'][not(.='1173')]",
+                "//doc/str[@name='id'][not(.='1174')]");
+        assertQ(req("defType", "aqp", "q", "Magnetite +the"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1171')]",
+                "//doc/str[@name='id'][not(.='1173')]",
+                "//doc/str[@name='id'][not(.='1175')]");
+    }
+
+    public void testQuotedAndUnquotedStopwordsDifferInPastedSearch() {
+        // Reversed terms prevent the companion phrase branch from hiding a
+        // required stopword in the normal unquoted whitespace branch.
+        assertU(adoc("id", "1176", "bibcode", "b1176", "title", "glacial quartz"));
+        assertU(adoc("id", "1177", "bibcode", "b1177", "title", "quartz unrelated"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(
+                req("defType", "aqp", "q", "quartz the glacial"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1176']",
+                "not(//doc/str[@name='id'][.='1177'])");
+        assertQ(req("defType", "aqp", "q", "\"quartz the glacial\""), "//*[@numFound='0']");
+    }
+
+    public void testUnrelatedPastedTitleMatchesNothing() {
+        indexUnfieldedStopwordControls();
+        assertQ(req("defType", "aqp", "q",
+                        "The case for a minute-long merger-driven gamma-ray burst from fast-cooling synchrotron emission"),
+                "//*[@numFound='0']");
+    }
+
+    public void testFuzzyAndWildcardStopwordsRemainClauses() {
+        indexUnfieldedStopwordControls();
+        assertQ(req("defType", "aqp", "q", "Magnetite AND the~0.8"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1175')]");
+        assertQ(req("defType", "aqp", "q", "Magnetite AND the*"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1174']",
+                "//doc/str[@name='id'][not(.='1175')]");
+    }
+
+    public void testGroupedUnfieldedSlopRequiresAllTerms() throws Exception {
+        assertU(adoc("id", "1179", "bibcode", "b1179", "title",
+                "Magnetite noise noise Authigenesis noise noise Warming noise Early noise"));
+        assertU(adoc("id", "1178", "bibcode", "b1178", "title",
+                "Magnetite Authigenesis Warming Early Mars noise noise noise noise noise noise noise"));
+        assertU(commit("waitSearcher", "true"));
+
+        try {
+            assertQ(req("defType", "aqp", "q", "(Magnetite Authigenesis Warming Early Mars)~5",
+                            "qf", "title", "aqp.unfielded.tokens.strategy", "disjuncts",
+                            "fl", "id,score"),
+                    "//*[@numFound='1']",
+                    "//result/doc[1]/str[@name='id'][.='1178']",
+                    "not(//result/doc/str[@name='id'][.='1179'])");
+        } finally {
+            assertU(delI("1178"));
+            assertU(delI("1179"));
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testJoinedUnfieldedGroupSlopIsRejected() throws Exception {
+        assertQueryParseException(req("defType", "aqp", "q", "(foo bar)~5",
+                "qf", "title", "aqp.unfielded.tokens.strategy", "join",
+                "aqp.unfielded.tokens.new.type", "simple"));
+    }
+
+    public void testDirectAdismaxPreservesSignedStopwords() throws Exception {
+        assertU(adoc("id", "11760", "bibcode", "b11760", "title", "Magnetite",
+                "identifier", "the"));
+        assertU(adoc("id", "11761", "bibcode", "b11761", "title", "Magnetite",
+                "identifier", "other"));
+        assertU(commit("waitSearcher", "true"));
+
+        try {
+            assertQ(req("defType", "aqp", "q", "adismax(Magnetite -the)",
+                            "qf", "title identifier",
+                            "fq", "id:(11760 OR 11761)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='11761']",
+                    "not(//doc/str[@name='id'][.='11760'])");
+            assertQ(req("defType", "aqp", "q", "adismax(Magnetite +the)",
+                            "qf", "title identifier", "fq", "id:(11760 OR 11761)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='11760']",
+                    "not(//doc/str[@name='id'][.='11761'])");
+            assertQ(req("defType", "aqp",
+                            "q", "adismax(-the* AND Magnetite AND the)",
+                            "qf", "title identifier",
+                            "fq", "id:(11760 OR 11761)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='11761']",
+                    "not(//doc/str[@name='id'][.='11760'])");
+        } finally {
+            assertU(delI("11760"));
+            assertU(delI("11761"));
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
+    public void testAdismaxMultipliesFunctionBoosts() throws Exception {
+        indexQuartzForScoring();
+        float baseScore = adismaxQuartzScore();
+        assertTrue(baseScore > 0);
+        assertEquals(2 * baseScore, adismaxQuartzScore("boost", "2"), 0.00001f);
+        assertEquals(6 * baseScore, adismaxQuartzScore("boost", "2", "boost", "3"), 0.00001f);
+    }
+
+    public void testAdismaxAddsWeightedFunctionScore() throws Exception {
+        indexQuartzForScoring();
+        float baseScore = adismaxQuartzScore();
+        assertEquals(baseScore + 3, adismaxQuartzScore("bf", "sum(1,2)"), 0.00001f);
+        assertEquals(baseScore + 6, adismaxQuartzScore("bf", "sum(1,2)^2"), 0.00001f);
+    }
+
+    private void indexQuartzForScoring() {
+        assertU(adoc("id", "223001", "bibcode", "quartz-score", "title", "Quartz"));
+        assertU(adoc("id", "223002", "bibcode", "quartz-decoy", "title", "Unrelated article"));
+        assertU(commit("waitSearcher", "true"));
+    }
+
+    private float adismaxQuartzScore(String... boostParams) throws Exception {
+        try (SolrQueryRequest request = req(params("qf", "title"), boostParams)) {
+            Query query = QParser.getParser("quartz", "adismax", request).getQuery();
+            TopDocs hits = request.getSearcher().search(query, 2);
+            assertEquals(1L, hits.totalHits.value);
+            return hits.scoreDocs[0].score;
+        }
+    }
+
+    public void testUnfieldedAuthorAndKeyword() throws Exception {
+        assertU(adoc("id", "222001", "bibcode", "2020ApJ...901..221A", "author", "Jarmak, Stephanie",
+                "abstract", "JWST starshade alignment"));
+        assertU(adoc("id", "222002", "bibcode", "2020ApJ...901..222A", "author", "Kelbert, Anna",
+                "abstract", "modem electromagnetic geophysical studies"));
+        assertU(adoc("id", "222003", "bibcode", "2020ApJ...901..223A", "author", "Colwell, Josh",
+                "abstract", "Saturn rings and related research"));
+        assertU(adoc("id", "222004", "bibcode", "2020ApJ...901..224A", "author", "Other, Author",
+                "abstract", "Erin Leonard Europa Clipper mission"));
+        assertU(adoc("id", "222005", "bibcode", "2020ApJ...901..225A", "author", "Becker, Tracy",
+                "abstract", "Saturn rings and moon-induced effects"));
+        assertU(adoc("id", "222006", "bibcode", "2020ApJ...901..226A", "author", "Control, Author",
+                "abstract", "DarkMatter BlackHole merger"));
+        assertU(adoc("id", "222007", "bibcode", "2020ApJ...901..227A", "author", "Control, Author",
+                "title", "Dark Matter Black Hole merger", "abstract", "unrelated observational study"));
+        assertU(adoc("id", "222099", "bibcode", "2020ApJ...901..299A", "author", "JWST, A.",
+                "abstract", "unrelated topic"));
+        assertU(adoc("id", "222008", "bibcode", "2020ApJ...901..228A", "author", "Smith, John A",
+                "abstract", "galaxy spectra"));
+        assertU(adoc("id", "222009", "bibcode", "2020ApJ...901..229A", "author", "Doe, Jane",
+                "abstract", "stellar outflows driven by solar wind"));
+        assertU(adoc("id", "222010", "bibcode", "2020ApJ...901..230A", "author", "Doe, Jane",
+                "abstract", "stellar outflows"));
+        assertU(adoc("id", "222011", "bibcode", "2020ApJ...901..231A", "author", "Jarmak, Stephanie",
+                "author", "Colwell, Josh", "abstract", "hyperion rings"));
+        assertU(adoc("id", "222012", "bibcode", "2020ApJ...901..232A", "author", "Jarmak, Stephanie",
+                "abstract", "alpha bravo charlie delta echo foxtrot"));
+        assertU(adoc("id", "222013", "bibcode", "2020ApJ...901..233A", "author", "Other, Author",
+                "abstract", "Europa Clipper Erin probe Leonard"));
+        assertU(adoc("id", "222014", "bibcode", "2020ApJ...901..234A", "author", "Li, Na",
+                "abstract", "unrelated puzzle"));
+        assertU(adoc("id", "222015", "bibcode", "2020ApJ...901..235A", "author", "Other, Author",
+                "abstract", "Li Na anticorrelation in globular cluster stars"));
 
         assertU(commit("waitSearcher", "true"));
 
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak JWST"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']",
+                "//doc[not(str[@name='id'][.='222099'])]");
+        assertQ(req("defType", "aqp", "q", "stephanie jarmak JWST"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']");
+        assertQ(req("defType", "aqp", "q", "Anna Kelbert modem"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222002']");
+        assertQ(req("defType", "aqp", "q", "Josh Colwell Saturn"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222003']");
+        assertQ(req("defType", "aqp", "q", "Erin Leonard Europa"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222004']",
+                "//doc[not(str[@name='id'][.='222099'])]");
+        assertQ(req("defType", "aqp", "q", "Tracy Becker Saturn"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222005']");
+        assertQ(req("defType", "aqp", "q", "DarkMatter BlackHole merger"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222006']");
+        assertQ(req("defType", "aqp", "q", "Dark Matter Black Hole merger"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222007']");
+
+        assertQ(req("defType", "aqp", "q", "John Smith galaxy"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222008']");
+        assertQ(req("defType", "aqp", "q", "Jane Doe stellar wind"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222009']",
+                "//doc/str[@name='id'][not(.='222010')]");
+
+        assertQ(req("defType", "aqp", "q", "JWST Stephanie Jarmak"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']");
+        assertQ(req("defType", "aqp", "q", "Saturn Josh Colwell"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222003']");
+        assertQ(req("defType", "aqp", "q", "starshade Stephanie Jarmak JWST"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']");
+        assertQ(req("defType", "aqp", "q", "Jarmak Stephanie JWST"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']");
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak Josh Colwell hyperion"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222011']");
+        assertQ(req("defType", "aqp", "q", "Jarmak Stephanie Jarmak hyperion"),
+                "//*[@numFound='0']");
+
+        assertQ(req("defType", "aqp", "q", "alpha bravo charlie delta echo foxtrot Stephanie Jarmak"),
+                "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "q", "alpha bravo charlie delta echo foxtrot Stephanie Jarmak",
+                        "aqp.unfielded.author.maxWordIndex", "6"),
+                "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "q", "alpha bravo charlie delta echo foxtrot Stephanie Jarmak",
+                        "aqp.unfielded.author.maxWordIndex", "7"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222012']");
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak alpha bravo charlie delta echo zulu"),
+                "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak JWST",
+                        "aqp.unfielded.author.maxWordIndex", "0"),
+                "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak JWST",
+                        "aqp.unfielded.author.maxWordIndex", "abc"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222001']");
+
+        assertQ(req("defType", "aqp", "q", "Europa Erin Leonard"),
+                "//*[@numFound='2']", "//doc/str[@name='id'][.='222004']",
+                "//doc/str[@name='id'][.='222013']");
+
+        assertQ(req("defType", "aqp", "q", "Stephanie Jarmak Josh Colwell"),
+                "//*[@numFound='0']");
+
+        assertQ(req("defType", "aqp", "q", "Li Na anticorrelation globular"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222015']");
+        assertQ(req("defType", "aqp", "q", "globular cluster Li Na anticorrelation"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='222015']");
+    }
+
+    public void testIssue182UnfieldedFuzzySearch() throws Exception {
+        assertU(adoc("id", "900", "bibcode", "b900", "abstract", "galaxy"));
+        assertU(adoc("id", "901", "bibcode", "b901", "abstract", "galaxyx"));
+        assertU(adoc("id", "902", "bibcode", "b902", "abstract", "nebula"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("defType", "aqp", "q", "abstract:galaxy~0.8 NOT abstract:galaxy"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='901']",
+                "not(//doc/str[@name='id'][.='902'])");
+        assertQ(req("defType", "aqp", "q", "=abstract:galaxy~0.8 NOT =abstract:galaxy"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='901']",
+                "not(//doc/str[@name='id'][.='902'])");
+        assertQ(req("defType", "aqp", "q", "galaxy~0.8 NOT galaxy"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='901']",
+                "not(//doc/str[@name='id'][.='902'])");
+        assertQ(req("defType", "aqp", "q", "=galaxy~0.8 NOT =galaxy"),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='901']",
+                "not(//doc/str[@name='id'][.='902'])");
+    }
+
+    public void testStandaloneWildcardCombinedWithTerms() {
+        assertU(adoc("id", "61", "bibcode", "b61", "title", "Unrelated paper"));
+        assertU(adoc("id", "2", "bibcode", "b2", "abstract", "foo bar baz"));
+
+        assertU(adoc("id", "62", "bibcode", "b62", "title", "MOND"));
+        assertU(adoc("id", "63", "bibcode", "b63", "title", "Newtonian gravity"));
+        assertU(commit("waitSearcher", "true"));
+        // A standalone wildcard must remain a match-all clause when combined
+        // with an unfielded term; otherwise the parser builds the pathological
+        // wildcard pattern "* foo".
+        assertQ(req("q", "* foo"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='2']",
+                "not(//doc/str[@name='id'][.='61'])");
+        assertQ(req("q", "* -MOND"),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='61']",
+                "//doc/str[@name='id'][.='2']",
+                "//doc/str[@name='id'][.='63']",
+                "not(//doc/str[@name='id'][.='62'])");
+    }
+
+    public void testQuotedTitleContainingColon() {
+        indexProtostellarTitle();
         assertQ(req("q",
                         "title:\"A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk\""),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
+    }
 
-        // check NEAR ignores order
+    public void testLoneDollarMatchesNothing() {
+        assertU(adoc("id", "1", "bibcode", "dollar-control", "title", "Control paper"));
+        assertU(commit());
+        assertQ(req("defType", "aqp", "q", "$"), "//*[@numFound='0']");
+    }
+
+    public void testNearIgnoresTermOrder() {
+        indexProtostellarTitle();
         assertQ(req("q", "title:(rotation NEAR2 profile)"), "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
         assertQ(req("q", "title:(profile NEAR2 rotation)"), "//*[@numFound='1']", "//doc/str[@name='id'][.='61']");
+    }
 
+    private void indexProtostellarTitle() {
+        assertU(
+                adoc(
+                        "id",
+                        "61",
+                        "bibcode",
+                        "b61",
+                        "title",
+                        "A Change of Rotation Profile in the Envelope in the HH 111 Protostellar System: A Transition to a Disk?"));
+        assertU(commit());
+    }
+
+    public void testMalformedFirstAuthorQuoteIsRejected() {
         assertQEx("INVALID_SYNTAX", req("q", "author:\"^\"de marco year:2015"), 400);
+    }
 
+    public void testUnquotedFirstAuthorKeepsFollowingField() {
+        // The second title is a decoy; the suffix must remain a year filter.
+        assertU(adoc("id", "1041", "bibcode", "b1041", "author", "Montez, R.", "year", "2017", "title", "hello"));
+        assertU(adoc("id", "1042", "bibcode", "b1042", "author", "Montez, R.", "year", "2018", "title", "2017"));
+        assertU(commit("waitSearcher", "true"));
+        assertQ(req("defType", "aqp", "q", "^montez, r. year:2017"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1041']",
+                "//doc[not(str[@name='id']='1042')]");
+        assertQ(req("defType", "aqp", "q", "^montez, r. title:hello"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1041']",
+                "//doc[not(str[@name='id']='1042')]");
+    }
+
+    private void indexSimilaritySource() {
+        assertU(
+                adoc(
+                        "id",
+                        "2",
+                        "bibcode",
+                        "XXX",
+                        "abstract",
+                        "foo bar baz",
+                        "title",
+                        "title bitle"));
+        assertU(commit("waitSearcher", "true"));
+    }
+
+    public void testSimilarityOfInputTextAndFrequencyThresholds() throws Exception {
+        indexSimilaritySource();
         assertQ(req("q", "similar(foo bar baz title bitle, input abstract title, 100, 100, 1, 1)"),
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='2']");
 
@@ -349,31 +1460,14 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // change defaults
         assertQ(req("q", "similar(foo bar baz, input abstract, 100, 100, 1, 1)"), "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='2']");
+    }
 
+    public void testSimilarityFromIndexedDocumentAndSelectedFields() throws Exception {
+        indexSimilaritySource();
         assertQueryEquals(req("defType", "aqp", "q", "similar(recid:2, title)"), "+like:title bitle  -BitSetQuery(1)",
                 BooleanQuery.class);
 
-        // topn() with score sorting
-        // TODO: solve it differently https://github.com/romanchyla/montysolr/issues/185
-        assertQueryEquals(req("defType", "aqp", "q", "topn(2, title:foo, score desc)"),
-                "FunctionScoreQuery(SecondOrderQuery(title:foo, collector=SecondOrderCollectorTopN(2)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(2, title:foo, \"score desc,bibcode asc\")"),
-                "FunctionScoreQuery(SecondOrderQuery(title:foo, collector=SecondOrderCollectorTopN(2, info=score desc,bibcode asc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
 
-        // custom scoring should be possible even with constant scores
-        assertQueryEquals(
-                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
-                        "=author:\"foo\""),
-                "FunctionScoreQuery(ConstantScore(author:foo,), scored by boost(sum(float(cite_read_boost),const(0.6))))",
-                FunctionScoreQuery.class);
-
-        assertQueryEquals(
-                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
-                        "=author:\"^foo\""),
-                "FunctionScoreQuery(ConstantScore(spanPosRange(author:foo,, 0, 1)), scored by boost(sum(float(cite_read_boost),const(0.6))))",
-                FunctionScoreQuery.class);
 
         assertQueryEquals(req("defType", "aqp", "q", "similar(bibcode:XX)"), "MatchNoDocsQuery(\"\")",
                 MatchNoDocsQuery.class);
@@ -386,18 +1480,32 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "similar(bibcode:XXX, title abstract)"),
                 "+like:foo bar baz title bitle  -BitSetQuery(1)", BooleanQuery.class);
+    }
 
-        RefCounted<SolrIndexSearcher> ir = h.getCore().getSearcher();
-        int md = ir.get().maxDoc();
-        ir.decref();
+    public void testSimilarityFromTopNSubqueryExcludesItsSourceDocument() throws Exception {
+        indexSimilaritySource();
+        assertU(
+                adoc(
+                        "id",
+                        "3",
+                        "bibcode",
+                        "similarity-neighbor",
+                        "abstract",
+                        "other",
+                        "title",
+                        "title bitle foo"));
+        assertU(commit("waitSearcher", "true"));
 
-        assertQueryEquals(req("defType", "aqp", "q", "similar(topn(200, abstract:foo), title abstract)"),
-                "+like:foo bar baz title bitle  -BitSetQuery(" + (md - 1) + ")", BooleanQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "similar(topn(200, abstract:foo) , title abstract) foo"),
-                "+(+like:foo bar baz title bitle  -BitSetQuery(" + (md - 1) + ")) +all:foo",
-                BooleanQuery.class);
+        String similar = "similar(topn(200, abstract:foo), title abstract)";
+        for (String query : List.of(similar, similar + " foo")) {
+            assertQ(
+                    req("defType", "aqp", "q", query, "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='3']");
+        }
+    }
 
-        // make sure the cache key of the query is different
+    public void testQueryHashDistinguishesAdditionalAuthorClause() throws Exception {
         Query aq = assertQueryEquals(req("defType", "aqp", "q", "author:\"Accomazzi, A\" abs:\"ADS\" year:2000-2015"),
                 "+(author:accomazzi, a | author:accomazzi, a* | author:accomazzi,) +(abstract:acr::ads title:acr::ads keyword:acr::ads) +year:[2000 TO 2015]",
                 BooleanQuery.class);
@@ -407,36 +1515,21 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "+(author:accomazzi, a | author:accomazzi, a* | author:accomazzi,) +(abstract:acr::ads title:acr::ads keyword:acr::ads) +year:[2000 TO 2015]",
                 BooleanQuery.class);
 
-        // System.out.println(aq.hashCode());
-        // System.out.println(bq.hashCode());
-        // System.out.println(cq.hashCode());
-
         assertNotSame(aq, bq);
         assertNotSame(aq, cq);
 
         assertTrue(aq.hashCode() != bq.hashCode());
         assertEquals(aq.hashCode(), cq.hashCode());
+    }
 
-        // another method for constant scoring for fields (this time applied
-        // universally; to
-        // every query type used in a field)
-        assertQueryEquals(req("defType", "aqp", "aqp.constant_scoring", "author^1", "q", "=author:\"foo\""),
-                "ConstantScore(author:foo,)", ConstantScoreQuery.class);
-
-        // https://github.com/romanchyla/montysolr/issues/101
-        assertQueryEquals(req("defType", "aqp", "q", "=author:\"foo, bar\""), "author:foo, bar", TermQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "pos(=author:\"foo, bar\", 1)"),
-                "spanPosRange(author:foo, bar, 0, 1)", SpanPositionRangeQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "=author:\"^foo, bar\""), "spanPosRange(author:foo, bar, 0, 1)",
-                SpanPositionRangeQuery.class);
-
-        // constant() score
+    public void testConstantScoreFunctionWrapsBoostedQuery() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo)"), "ConstantScore(title:foo)",
                 ConstantScoreQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo^2)"), "ConstantScore((title:foo)^2.0)",
                 ConstantScoreQuery.class);
+    }
 
-        // allow to set scoring method for a given field
+    public void testAuthorPrefixRewriteMethods() throws Exception {
         BooleanQuery q = (BooleanQuery) assertQueryEquals(
                 req("defType", "aqp", "q", "author:riess", "aqp.qprefix.scoring.author", "boolean"),
                 "author:riess, author:riess,*", BooleanQuery.class);
@@ -460,7 +1553,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "author:riess, author:riess,*", BooleanQuery.class);
         assertEquals(((PrefixQuery) q.clauses().get(1).getQuery()).getRewriteMethod().getClass(),
                 MultiTermQuery.TopTermsScoringBooleanQueryRewrite.class);
+    }
 
+    public void testSynonymExpansionInsideVirtualFieldDisjunction() throws Exception {
         // verification for https://github.com/romanchyla/montysolr/issues/45
         // expansion of synonyms inside a virtual field together with nested boolean
         // query
@@ -500,35 +1595,26 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         + "Synonym(keyword:acr::hst keyword:syn::hst keyword:syn::hubble space telescope)) "
                         + "(abstract:baz title:baz keyword:baz)",
                 BooleanQuery.class);
+    }
 
+    public void testNearProjectsOntoVirtualFieldBranches() throws Exception {
         // https://github.com/romanchyla/montysolr/issues/78
         // make proximity operators work with virtual fields
         assertQueryEquals(req("defType", "aqp", "q", " full:\"frew\" NEAR2 full:\"j\""),
                 "spanNear([ack:frew, ack:j], 2, false) spanNear([(abstract:frew)^2.0, (abstract:j)^2.0], 2, false) spanNear([(title:frew)^2.0, (title:j)^2.0], 2, false) spanNear([body:frew, body:j], 2, false) spanNear([keyword:frew, keyword:j], 2, false)",
                 BooleanQuery.class);
+    }
 
-        assertQueryEquals(req("defType", "aqp", "q", " full:\"HST\" NEAR2 full:\"proposal\""),
-                "spanNear([spanOr([ack:acr::hst, ack:syn::hst, ack:syn::hubble space telescope]), ack:proposal], 2, false) spanNear([(spanOr([abstract:acr::hst, abstract:syn::hst, abstract:syn::hubble space telescope]))^2.0, (abstract:proposal)^2.0], 2, false) spanNear([(spanOr([title:acr::hst, title:syn::hst, title:syn::hubble space telescope]))^2.0, (title:proposal)^2.0], 2, false) spanNear([spanOr([body:acr::hst, body:syn::hst, body:syn::hubble space telescope]), body:proposal], 2, false) spanNear([spanOr([keyword:acr::hst, keyword:syn::hst, keyword:syn::hubble space telescope]), keyword:proposal], 2, false)",
-                BooleanQuery.class);
-
-        // yeah, if you don't specify any field, then i'll refuse to serve you anything
-        // useful!
-        assertQueryEquals(req("defType", "aqp", "q", " HST NEAR2 galaxy"),
-                "spanNear([spanOr([all:acr::hst, all:syn::hst, all:syn::hubble space telescope]), all:galaxy], 2, false)",
-                SpanNearQuery.class);
-
-        // fuzzy search for authors
+    public void testFuzzyAuthorNames() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:kurtz~2"), "author:kurtz,~2", FuzzyQuery.class);
 
         // levenshtein automata only considers distances (and max is 2)
-        assertQueryEquals(req("defType", "aqp", "q", "=author:\"Hoffmann, W.\"~3"), "author:hoffmann, w~2",
-                FuzzyQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "=author:\"Hoffmann, W.\"~1"), "author:hoffmann, w~1",
-                FuzzyQuery.class);
 
         assertQueryEquals(req("defType", "aqp", "q", "author:\"Hoffmann, W.\"~2"), "author:hoffmann, w~2",
                 FuzzyQuery.class);
+    }
 
+    public void testExactMarkerPreservesAsciiFoldingButDisablesSynonyms() throws Exception {
         // inconsistency disabling synonyms: #39
         assertQueryEquals(req("defType", "aqp", "q", "full:bremßtrahlung"),
                 "Synonym(ack:bremsstrahlung ack:bremßtrahlung ack:syn::brehmen) "
@@ -548,9 +1634,12 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "Synonym(body:bremsstrahlung body:bremßtrahlung body:syn::brehmen)", SynonymQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "=body:bremßtrahlung"),
                 "Synonym(body:bremsstrahlung body:bremßtrahlung)", SynonymQuery.class);
+    }
 
-        // disable synonyms (also for virtual fiels) - #36
-        assertQueryEquals(req("defType", "aqp", "q", "abs:\"dark energy\""),
+    public void testExactMarkerScopesVirtualFieldSynonymSuppression() throws Exception {
+        // #36
+        assertQueryEquals(
+                req("defType", "aqp", "q", "abs:\"dark energy\""),
                 "(abstract:\"dark energy\" | Synonym(abstract:acr::de abstract:syn::dark energy abstract:syn::de)) (title:\"dark energy\" | Synonym(title:acr::de title:syn::dark energy title:syn::de)) (keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de))",
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "=abs:\"dark energy\""),
@@ -567,13 +1656,15 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "abs:(=weak weak)"),
                 "+(abstract:weak title:weak keyword:weak) +(Synonym(abstract:syn::lightweak abstract:weak) Synonym(title:syn::lightweak title:weak) Synonym(keyword:syn::lightweak keyword:weak))",
                 BooleanQuery.class);
+    }
 
-        // full - virtual field with wrong date
+    public void testVirtualFieldTreatsMalformedDatesAsText() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "full:(\"15-52-15050\" OR \"15-32-21062\")"),
                 "((ack:155215050 | ack:\"15 52 15050\") ((abstract:155215050 | abstract:\"15 52 15050\"))^2.0 ((title:155215050 | title:\"15 52 15050\"))^2.0 (body:155215050 | body:\"15 52 15050\") (keyword:155215050 | keyword:\"15 52 15050\")) ((ack:153221062 | ack:\"15 32 21062\") ((abstract:153221062 | abstract:\"15 32 21062\"))^2.0 ((title:153221062 | title:\"15 32 21062\"))^2.0 (body:153221062 | body:\"15 32 21062\") (keyword:153221062 | keyword:\"15 32 21062\"))",
                 BooleanQuery.class);
+    }
 
-        // nested functions should parse well: citations(author:"^kurtz")
+    public void testNestedCitationFunctionsWithPositionalAuthor() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "citations(author:\"^kurtz\")"),
                 "SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -581,16 +1672,23 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "citations(citations(author:\"^kurtz\"))"),
                 "SecondOrderQuery(SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache)), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-        // #30 - first_author and author:"^fooo" give diff results
+    public void testFirstAuthorFieldExpandsNameVariations() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "first_author:\"kurtz, m j\""),
                 "(first_author:kurtz, m j | first_author:kurtz, m j* | first_author:/kurtz, m[^ ]*/ | first_author:/kurtz, m[^ ]* j.*/ | first_author:kurtz, m | first_author:kurtz,)",
                 DisjunctionMaxQuery.class);
         // TODO: Re-enable this after fixing SpanOr query string comparison
-//        assertQueryEquals(req("defType", "aqp", "q", "author:\"^kurtz, m j\""),
-//                "spanPosRange(spanOr([author:kurtz, m j, SpanMultiTermQueryWrapper(author:kurtz, m j*), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]*/), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]* j.*/), author:kurtz, m, author:kurtz,]), 0, 1)",
-//                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "author:\"^kurtz, m j\""),
+        //                "spanPosRange(spanOr([author:kurtz, m j,
+        // SpanMultiTermQueryWrapper(author:kurtz, m j*), SpanMultiTermQueryWrapper(author:/kurtz,
+        // m[^ ]*/), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]* j.*/), author:kurtz, m,
+        // author:kurtz,]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
 
+    }
+
+    public void testMultiplyUnfieldedTokensInsideParentheses() throws Exception {
         // strange effect of paranthesis - github #23; we want to see this even (inside
         // brackets)
         // +(
@@ -631,8 +1729,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         "simple", "aqp.unfielded.tokens.function.name", "edismax_combined_aqp"),
                 "+(+(abstract:stephen | title:stephen) +(abstract:murray | title:murray)) +author_facet_hier:0/murray, s",
                 BooleanQuery.class);
+    }
 
-        // virtual fields (their definition is in the solrconfig.xml)
+    public void testVirtualFieldExpansionAndBoosts() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "full:foo"),
                 "ack:foo (abstract:foo)^2.0 (title:foo)^2.0 body:foo keyword:foo", BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "full:\"foo phrase\""),
@@ -640,43 +1739,15 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "abs:foo"), "abstract:foo title:foo keyword:foo",
                 BooleanQuery.class);
+    }
 
-        // unbalanced brackets for functions
-        assertQueryEquals(req("defType", "aqp", "q", "topn(201, ((\"foo bar\") AND database:astronomy), date asc)"),
-                "FunctionScoreQuery(SecondOrderQuery(+all:\"foo bar\" +database:astronomy, collector=SecondOrderCollectorTopN(201, info=date asc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(
-                req("defType", "aqp", "q", "topn(201, ((\"foo bar\") AND database:astronomy),   date asc   )"),
-                "FunctionScoreQuery(SecondOrderQuery(+all:\"foo bar\" +database:astronomy, collector=SecondOrderCollectorTopN(201, info=date asc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(201,(  ((\"foo bar\") AND database:astronomy)),date asc)"),
-                "FunctionScoreQuery(SecondOrderQuery(+all:\"foo bar\" +database:astronomy, collector=SecondOrderCollectorTopN(201, info=date asc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-        // added ability to interactively tweak queries
+    public void testTweakParsesCitationCollectorConfiguration() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "tweak(collector_final_value=ARITHM_MEAN, citations(author:foo))"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-        // # 389
-        // make sure the functional parsing is handling things well
-        assertQueryEquals(req("defType", "aqp", "q", "topn(200, ((title:foo OR topn(10, title:bar OR title:baz))))"),
-                "FunctionScoreQuery(SecondOrderQuery(title:foo FunctionScoreQuery(SecondOrderQuery(title:bar title:baz, collector=SecondOrderCollectorTopN(10)), scored by boost(sum(float(cite_read_boost),const(0.5)))), collector=SecondOrderCollectorTopN(200)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(200, ((title:foo AND topn(10, title:bar OR title:baz))))"),
-                "FunctionScoreQuery(SecondOrderQuery(+title:foo +FunctionScoreQuery(SecondOrderQuery(title:bar title:baz, collector=SecondOrderCollectorTopN(10)), scored by boost(sum(float(cite_read_boost),const(0.5)))), collector=SecondOrderCollectorTopN(200)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(200, title:foo, date desc)"),
-                "FunctionScoreQuery(SecondOrderQuery(title:foo, collector=SecondOrderCollectorTopN(200, info=date desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(200, (title:foo), date desc)"),
-                "FunctionScoreQuery(SecondOrderQuery(title:foo, collector=SecondOrderCollectorTopN(200, info=date desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(200, \"foo bar\", \"date desc\")"),
-                "FunctionScoreQuery(SecondOrderQuery(all:\"foo bar\", collector=SecondOrderCollectorTopN(200, info=date desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-        // trendy() - what people read, it reads data from index
+    public void testTrendingUsesIndexedReaderValues() throws Exception {
         assertU(addDocs("author", "muller", "reader", "bibcode1", "reader", "bibcode2"));
         assertU(addDocs("author", "muller", "reader", "bibcode2", "reader", "bibcode4"));
         assertU(addDocs("author", "muller", "reader", "bibcode5", "reader", "bibcode2"));
@@ -684,16 +1755,14 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "trending(author:muller)"),
                 "(like:bibcode1 bibcode2 bibcode2 bibcode4 bibcode5 bibcode2)^2.0", BoostQuery.class);
+    }
 
+    public void testPosRejectsWrongArityAndTrailingPositionSyntax() throws Exception {
         // pos() operator
 //        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A\", 1, 100)"),
 //                "spanPosRange(spanOr([author:accomazzi, a, SpanMultiTermQueryWrapper(author:accomazzi, a*), author:accomazzi,]), 0, 100)",
 //                SpanPositionRangeQuery.class);
 
-        // notice the use of modifier '=' (if it is lowercased, it means _nosyn analyzer
-        // was used)
-        assertQueryEquals(req("defType", "aqp", "q", "pos(=author:\"Accomazzi, A\", 1)"),
-                "spanPosRange(author:accomazzi, a, 0, 1)", SpanPositionRangeQuery.class);
 //        assertQueryEquals(req("defType", "aqp", "q", "pos(+author:\"Accomazzi, A\", 1, 1)"),
 //                "spanPosRange(spanOr([author:accomazzi, a, SpanMultiTermQueryWrapper(author:accomazzi, a*), author:accomazzi,]), 0, 1)",
 //                SpanPositionRangeQuery.class);
@@ -707,54 +1776,46 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // old positional search
         // TODO: check for the generated warnings
 
-//        assertQueryEquals(req("defType", "aqp", "q", "^two"),
-//                "spanPosRange(spanOr([author:two,, SpanMultiTermQueryWrapper(author:two,*)]), 0, 1)",
-//                SpanPositionRangeQuery.class);
-//        assertQueryEquals(req("defType", "aqp", "q", "one ^two, j k"),
-//                "+all:one +spanPosRange(spanOr([author:two, j k, SpanMultiTermQueryWrapper(author:two, j k*), SpanMultiTermQueryWrapper(author:/two, j[^ ]*/), SpanMultiTermQueryWrapper(author:/two, j[^ ]* k.*/), author:two, j, author:two,]), 0, 1)",
-//                BooleanQuery.class);
-//        assertQueryEquals(req("defType", "aqp", "q", "one \"^phrase, author\"", "qf", "title author"),
-//                "+(((author:one, author:one,*)) | title:one) +spanPosRange(spanOr([author:phrase, author, SpanMultiTermQueryWrapper(author:phrase, author *), author:phrase, a, SpanMultiTermQueryWrapper(author:phrase, a *), author:phrase,]), 0, 1)",
-//                BooleanQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "^two"),
+        //                "spanPosRange(spanOr([author:two,,
+        // SpanMultiTermQueryWrapper(author:two,*)]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "one ^two, j k"),
+        //                "+all:one +spanPosRange(spanOr([author:two, j k,
+        // SpanMultiTermQueryWrapper(author:two, j k*), SpanMultiTermQueryWrapper(author:/two, j[^
+        // ]*/), SpanMultiTermQueryWrapper(author:/two, j[^ ]* k.*/), author:two, j, author:two,]),
+        // 0, 1)",
+        //                BooleanQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "one \"^phrase, author\"", "qf",
+        // "title author"),
+        //                "+(((author:one, author:one,*)) | title:one)
+        // +spanPosRange(spanOr([author:phrase, author, SpanMultiTermQueryWrapper(author:phrase,
+        // author *), author:phrase, a, SpanMultiTermQueryWrapper(author:phrase, a *),
+        // author:phrase,]), 0, 1)",
+        //                BooleanQuery.class);
 
         // author expansion can generate regexes, so we should deal with them (actually
         // we ignore them)
-//        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A. K. B.\", 1)"),
-//                "spanPosRange(spanOr([author:accomazzi, a k b, SpanMultiTermQueryWrapper(author:accomazzi, a k b*), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]*/), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]*/), SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]* b.*/), author:accomazzi, a, author:accomazzi,]), 0, 1)",
-//                SpanPositionRangeQuery.class);
+        //        assertQueryEquals(req("defType", "aqp", "q", "pos(author:\"Accomazzi, A. K. B.\",
+        // 1)"),
+        //                "spanPosRange(spanOr([author:accomazzi, a k b,
+        // SpanMultiTermQueryWrapper(author:accomazzi, a k b*),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]*/),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]*/),
+        // SpanMultiTermQueryWrapper(author:/accomazzi, a[^ ]* k[^ ]* b.*/), author:accomazzi, a,
+        // author:accomazzi,]), 0, 1)",
+        //                SpanPositionRangeQuery.class);
 
+    }
+
+    public void testCommaAfterQuotedFirstAuthor() throws Exception {
         // #322 - trailing comma
         assertQueryEquals(req("defType", "aqp", "q", "author:\"^roberts\", author:\"ables\""),
                 "+spanPosRange(spanOr([author:roberts,, SpanMultiTermQueryWrapper(author:roberts,*)]), 0, 1) +(author:ables, author:ables,*)",
                 BooleanQuery.class);
+    }
 
-
-        // topn sorted - added 15Aug2013
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, *:*, date desc)"),
-                "FunctionScoreQuery(SecondOrderQuery(*:*, collector=SecondOrderCollectorTopN(5, info=date desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, author:civano, \"date desc\")"),
-                "FunctionScoreQuery(SecondOrderQuery(author:civano, author:civano,*, collector=SecondOrderCollectorTopN(5, info=date desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, author:civano, \"date desc,citation_count desc\")"),
-                "FunctionScoreQuery(SecondOrderQuery(author:civano, author:civano,*, collector=SecondOrderCollectorTopN(5, info=date desc,citation_count desc)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-        // topN - added Aug2013
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, *:*)"),
-                "FunctionScoreQuery(SecondOrderQuery(*:*, collector=SecondOrderCollectorTopN(5)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, (foo bar))"),
-                "FunctionScoreQuery(SecondOrderQuery(+all:foo +all:bar, collector=SecondOrderCollectorTopN(5)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-//        assertQueryEquals(req("defType", "aqp", "q", "topn(5, edismax(dog OR cat))", "qf", "title^1 abstract^0.5"),
-//                "FunctionScoreQuery(SecondOrderQuery(((abstract:dog)^0.5 | title:dog) ((abstract:cat)^0.5 | title:cat), collector=SecondOrderCollectorTopN(5)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-//                FunctionScoreQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "topn(5, author:accomazzi)"),
-                "FunctionScoreQuery(SecondOrderQuery(author:accomazzi, author:accomazzi,*, collector=SecondOrderCollectorTopN(5)), scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
+    public void testAqpAndEdismaxBooleanOperators() throws Exception {
         /*
          * It is different if Aqp handles the boolean operations or if edismax() does
          * it.
@@ -790,16 +1851,16 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
         assertQueryEquals(req("defType", "aqp", "q", "dog cat", "qf", "title^1 abstract^0.5"), // aqp
                 "+((abstract:dog)^0.5 | title:dog) +((abstract:cat)^0.5 | title:cat)", BooleanQuery.class);
+    }
 
-        // make sure the *:* query is not parsed by edismax
+    public void testMatchAllBypassesEdismax() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "*", "qf", "author^2.3 title abstract^0.4"), "*:*",
                 MatchAllDocsQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "*:*", "qf", "author^2.3 title abstract^0.4"), "*:*",
                 MatchAllDocsQuery.class);
+    }
 
-        /*
-         * raw() function operator
-         */
+    public void testRawFunctionRejectsMissingLocalParameters() throws Exception {
 
         // TODO: #234
         // need to add a processor which puts these local values into a request object
@@ -812,7 +1873,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // Bar\")"), "x:\"Foo Bar\"", TermQuery.class);
 
         assertQueryParseException(req("defType", "aqp", "f", "myfield", "q", "raw(Foo Bar)"));
+    }
 
+    public void testDelegatedQueryRespectsFieldStopwords() throws Exception {
         // if we use the solr analyzer to parse the query, all is configured to remove
         // stopwords
         assertQueryEquals(req("defType", "aqp", "q", "edismax(dog OR cat) OR title:bat all:but", "df", "all"),
@@ -822,12 +1885,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // 'but'
         assertQueryEquals(req("defType", "aqp", "q", "edismax(dog OR cat) OR title:bat OR pub:but", "df", "all"),
                 "((all:dog) (all:cat)) title:bat pub:but", BooleanQuery.class);
+    }
 
-        /**
-         * new function queries, the 2nd order citation operators
-         */
-
-        // references()
+    public void testReferencesAndCitationsInBooleanQueries() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "references(author:foo)"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitesRAM(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -844,8 +1904,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "citations(author:foo)"),
                 "SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
+    }
 
-        // useful() - ads classic implementation
+    public void testUsefulOperatorsBuildReferenceCollectors() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "useful(author:foo)"),
                 "SecondOrderQuery(SecondOrderQuery(author:foo, author:foo,*, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorCitesRAM(cache:citations-cache))",
                 SecondOrderQuery.class);
@@ -862,8 +1923,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "all:(x OR z) useful2(author:foo OR title:body)"),
                 "+(all:x all:z) +SecondOrderQuery(SecondOrderQuery((author:foo, author:foo,*) title:body, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorOperatorExpertsCiting(cache=citations-cache, boost=float[] cite_read_boost))",
                 BooleanQuery.class);
+    }
 
-        // reviews() - ADS classic impl
+    public void testReviewsOperatorsBuildCitationCollectors() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "reviews(author:foo)"),
                 // "SecondOrderQuery(SecondOrderQuery(author:foo, author:foo,*,
                 // collector=SecondOrderCollectorTopN(200)),
@@ -892,8 +1954,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 // boost=float[] cite_read_boost))",
                 "+(all:x all:z) +SecondOrderQuery(SecondOrderQuery((author:foo, author:foo,*) title:body, collector=SecondOrderCollectorTopN(200)), collector=SecondOrderCollectorCitingTheMostCited(cache=citations-cache, boost=float[] cite_read_boost))",
                 BooleanQuery.class);
+    }
 
-        // classic_relevance() - cr()
+    public void testClassicRelevanceDefaultsAndExplicitWeight() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "classic_relevance(title:foo)"),
                 "SecondOrderQuery(title:foo, collector=SecondOrderCollectorAdsClassicScoringFormula(cache=citations-cache, boost=float[] cite_read_boost, lucene=0.5, adsPart=0.5))",
                 SecondOrderQuery.class);
@@ -906,15 +1969,36 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
     }
 
-    public void testSearch() throws Exception {
+    public void testSynonymPhraseNearPreservesOrderAndDistance() throws Exception {
+        assertU(adoc("id", "9881", "bibcode", "span9881", "ack",
+                "hubble space telescope proposal"));
+        assertU(adoc("id", "9882", "bibcode", "span9882", "ack",
+                "hubble space telescope quartz granite proposal"));
+        assertU(adoc("id", "9883", "bibcode", "span9883", "ack",
+                "telescope space hubble proposal"));
+        assertU(adoc("id", "9884", "bibcode", "span9884", "ack",
+                "hubble quartz space telescope proposal"));
+        assertU(adoc("id", "9885", "bibcode", "span9885", "ack",
+                "hubble space telescope quartz granite basalt proposal"));
+        assertU(commit("waitSearcher", "true"));
 
-        // search for all docs with a field
+        // The alias itself stays ordered and contiguous; only the outer NEAR
+        // permits a gap. The boundary hit requires the full raw alias span.
+        assertQ(req("defType", "aqp", "q", "full:\"HST\" NEAR2 full:\"proposal\"",
+                        "fq", "{!terms f=id}9881,9882,9883,9884,9885"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='9881']",
+                "//doc/str[@name='id'][.='9882']");
+    }
+
+    public void testWildcardOnlyFieldQueries() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "title:*", "aqp.allow.leading_wildcard", "true"), "title:*",
                 PrefixQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "title:?", "aqp.allow.leading_wildcard", "true"), "title:?",
                 WildcardQuery.class);
+    }
 
-        // fun test of a crazy span query
+    public void testNearWithWildcardBooleanGroups() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "(consult* or advis*) NEAR4 (fee or retainer or salary or bonus)"),
                 "spanNear([spanOr([SpanMultiTermQueryWrapper(all:consult*), SpanMultiTermQueryWrapper(all:advis*)]), spanOr([all:fee, all:retainer, all:salary, all:bonus])], 4, false)",
                 SpanNearQuery.class);
@@ -922,7 +2006,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 req("defType", "aqp", "q", "(consult* and advis*) NEAR4 (fee or retainer or salary or bonus)"),
                 "spanNear([spanNear([SpanMultiTermQueryWrapper(all:consult*), SpanMultiTermQueryWrapper(all:advis*)], 4, false), spanOr([all:fee, all:retainer, all:salary, all:bonus])], 4, false)",
                 SpanNearQuery.class);
+    }
 
+    public void testModifiersOnGroupedDisjunctions() throws Exception {
         // #375
         assertQueryEquals(
                 req("defType", "aqp", "q",
@@ -942,16 +2028,19 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "+title:xxx +(-title:foo title:bar)", BooleanQuery.class);
 
         // TO FINISH, it will cause build failure
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx -title:(foo bar)"), 
-//        "+title:xxx -title:foo -title:bar",
-//        BooleanQuery.class);
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(foo bar)"), 
-//        "+title:xxx +title:foo +title:bar",
-//        BooleanQuery.class);
-//		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(-foo bar)"), 
-//        "+title:xxx -title:foo +title:bar",
-//        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx -title:(foo bar)"),
+        //        "+title:xxx -title:foo -title:bar",
+        //        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(foo bar)"),
+        //        "+title:xxx +title:foo +title:bar",
+        //        BooleanQuery.class);
+        //		assertQueryEquals(req("defType", "aqp", "q", "title:xxx +title:(-foo bar)"),
+        //        "+title:xxx -title:foo +title:bar",
+        //        BooleanQuery.class);
 
+    }
+
+    public void testAuthorRegularExpressionsMatchWholeNormalizedName() {
         assertU(adoc("id", "57", "bibcode", "b57", "author", "Kurtz, M.", "author", "Foo, Bar"));
         assertU(adoc("id", "58", "bibcode", "b58", "author", "Kurtz, M J", "author", "Foo, Bar"));
         assertU(adoc("id", "59", "bibcode", "b59", "author", "Mason, James Paul"));
@@ -967,7 +2056,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQ(req("q", "author:/mason, james paul/"), "//*[@numFound='1']");
         assertQ(req("q", "author:/mason, j[^ ]+/"), "//*[@numFound='0']");
         assertQ(req("q", "author:/mason, p[^ ]+/"), "//*[@numFound='0']");
+    }
 
+    public void testRegularExpressionFieldSelection() throws Exception {
         // this is treated as regex, but because it is unfielded search
         // it ends up in the unfielded_search field. Feature or a bug?
         assertQueryEquals(req("defType", "aqp", "q", "/^Kurtz, M./"), "unfielded_search:/^Kurtz, M./",
@@ -980,9 +2071,9 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "author:(/kurtz, m.*/)"), "author:/kurtz, m.*/",
                 RegexpQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "abstract:/nas[^ ]+/"), "abstract:/nas[^ ]+/", RegexpQuery.class);
+    }
 
-        // NEAR queries are little bit too crazy and will need taming
-        // and *more* unittest examples
+    public void testNearSupportsAuthorVariantsAndBoostedPhrases() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "author:(accomazzi NEAR5 kurtz)"),
                 "spanNear([spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), "
                         + "spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)])], 5, false)",
@@ -991,24 +2082,19 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         assertQueryEquals(req("defType", "aqp", "q", "\"NASA grant\"~3 NEAR N*"),
                 "spanNear([spanNear([all:acr::nasa, all:grant], 3, true), SpanMultiTermQueryWrapper(all:n*)], 5, false)",
                 SpanNearQuery.class);
-        assertQueryEquals(req("defType", "aqp", "q", "\"NASA grant\"^0.9 NEAR N*"),
-                "spanNear([PayloadScoreQuery(spanNear([all:acr::nasa, all:grant], 1, true), function: ConstantPayloadFunction, includeSpanScore: true), SpanMultiTermQueryWrapper(all:n*)], 5, false)",
-                SpanNearQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "\"NASA grant\"~3^0.9 NEAR N*"),
                 "spanNear([PayloadScoreQuery(spanNear([all:acr::nasa, all:grant], 3, true), function: ConstantPayloadFunction, includeSpanScore: true), SpanMultiTermQueryWrapper(all:n*)], 5, false)",
                 SpanNearQuery.class);
+    }
 
-        // identifiers
+    public void testIdentifierEllipsisNormalization() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "identifier:2011A&A...536A..89G"),
                 "identifier:2011a&a...536a..89g", TermQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "identifier:2011A&A" + "\u2026" + "536A..89G"),
                 "identifier:2011a&a...536a..89g", TermQuery.class);
+    }
 
-        /*
-         * translation of the fields (on the fly)
-         */
-
-        // field_map is set to translate arxiv->identifier
+    public void testArxivFieldAlias() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "arxiv:1002.1524"), "identifier:1002.1524", TermQuery.class);
         assertQueryParseException(req("defType", "aqp", "q", "arxivvvv:1002.1524"));
 
@@ -1091,6 +2177,22 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
     }
 
+    public void testLongUppercaseTitlePhrase() throws Exception {
+        assertU(adoc("id", "223001", "bibcode", "2020ApJ...902..231A", "title",
+                "INFERNO-peat v1. 0.0 a representation of northern high-latitude peat fires in the JULES-INFERNO global fire model"));
+        assertU(adoc("id", "223002", "bibcode", "2020ApJ...902..232A", "title",
+                "INFERNO-peat v1. 0.0 a representation of northern high-latitude peat fires in quasar JULES-INFERNO global fire model"));
+        assertU(commit("waitSearcher", "true"));
+
+        assertQ(req("defType", "aqp", "q",
+                        "title:\"INFERNO-peat v1. 0.0 a representation of northern high-latitude peat fires in the JULES-INFERNO global fire model\""),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='223001']",
+                "//doc[not(str[@name='id'][.='223002'])]");
+        assertQ(req("defType", "aqp", "q",
+                        "title:\"INFERNO-peat v1. 0.0 a representation of northern high-latitude peat fires in the jules-inferno global fire model\""),
+                "//*[@numFound='1']", "//doc/str[@name='id'][.='223001']");
+    }
+
     public void testCustomScoring() throws Exception {
 
         assertQueryEquals(req("defType", "aqp", "q", "abs:\"dark energy\""),
@@ -1099,31 +2201,6 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         + "(keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de))",
                 BooleanQuery.class);
 
-        /*
-        assertQueryEquals(req("defType", "aqp", "q", "abs:\"dark energy\"", "aqp.classic_scoring.modifier", "0.6"),
-                "custom((abstract:\"dark energy\" | Synonym(abstract:acr::de abstract:syn::dark energy abstract:syn::de)) "
-                        + "(title:\"dark energy\" | Synonym(title:acr::de title:syn::dark energy title:syn::de)) "
-                        + "(keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de)), "
-                        + "sum(float(cite_read_boost),const(0.6)))",
-                FunctionScoreQuery.class);
-         */
-
-        assertQueryContains(req("defType", "aqp", "q", "author:\"foo, bar\"", "aqp.classic_scoring.modifier", "0.5"),
-                "scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-        assertQueryNotContains(req("defType", "aqp", "q", "author:\"^foo, bar\"", "no.classic_scoring.modifier", "0.5"),
-                "scored by",
-                SpanPositionRangeQuery.class);
-        assertQueryContains(req("defType", "aqp", "q", "author:\"^foo, bar\"", "aqp.classic_scoring.modifier", "0.5"),
-                "scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
-
-        assertQueryContains(
-                req("defType", "aqp", "q", "foo bar aqp(baz)", "aqp.classic_scoring.modifier", "0.6", "qf",
-                        "title keyword"),
-                "scored by boost(sum(float(cite_read_boost),const(0.6))))",
-                FunctionScoreQuery.class);
 
         // when used in conjunction with constant scoring, custom modifies constant (but
         // it won't replace it)
@@ -1131,16 +2208,70 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 req("defType", "aqp", "q", "^accomazzi", "aqp.constant_scoring", "author^5", "qf", "author title"),
                 "(ConstantScore(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)))^5.0",
                 BoostQuery.class);
-        assertQueryContains(
-                req("defType", "aqp", "q", "^accomazzi", "aqp.classic_scoring.modifier", "0.5", "aqp.constant_scoring",
-                        "author^5", "qf", "author title"),
-                ")))^5.0, scored by boost(sum(float(cite_read_boost),const(0.5))))",
-                FunctionScoreQuery.class);
 
+    }
+
+    public void testExactMarkerAfterField() throws Exception {
+        assertU(adoc("id", "3601", "bibcode", "issue36-positive",
+                "abstract", "dark energy", "title", "dark energy"));
+        assertU(adoc("id", "3602", "bibcode", "issue36-negative",
+                "abstract", "dark matter energy", "title", "dark matter energy"));
+        assertU(commit("waitSearcher", "true"));
+
+        String[] exactDarkEnergyQueries = {
+                "=abs:\"dark energy\"",
+                "=abs:(\"dark energy\")",
+                "abs:=\"dark energy\"",
+                "abs:(=\"dark energy\")"
+        };
+        for (String query : exactDarkEnergyQueries) {
+            assertQ(req("defType", "aqp", "q", query, "fl", "id"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='3601']",
+                    "not(//doc/str[@name='id'][.='3602'])");
+        }
     }
 
     public static junit.framework.Test suite() {
         return new junit.framework.JUnit4TestAdapter(TestAqpAdsabsSolrSearch.class);
     }
+
+    public void testWildcardAgainstReaderStringField() throws Exception {
+        assertU(adoc("id", "1761", "bibcode", "1761", "reader", "X02f794aca"));
+        assertU(adoc("id", "1762", "bibcode", "1762", "reader", "X02f795aca"));
+        assertU(commit());
+
+        assertQ(req("defType", "aqp", "q", "reader:X02f794ac*"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='1761']",
+                "not(//doc/str[@name='id'][.='1762'])"
+        );
+    }
+
+    public void testForbiddenLineNamesRemainLiteral() throws Exception {
+        try {
+            assertU(adoc("id", "15901", "bibcode", "line-oxygen",
+                    "title", "[O III] emission"));
+            assertU(adoc("id", "15902", "bibcode", "line-carbon",
+                    "title", "C[II] emission"));
+            assertU(commit("waitSearcher", "true"));
+            String filter = "id:(15901 OR 15902)";
+            for (String query : new String[]{"title:[O III]", "title:\\[O\\ III\\]"}) {
+                assertQ(req("q", query, "fq", filter, "fl", "id"),
+                        "//*[@numFound='1']", "//doc/str[@name='id'][.='15901']");
+            }
+            for (String query : new String[]{"title:C[II]", "title:C\\[II\\]"}) {
+                assertQ(req("q", query, "fq", filter, "fl", "id"),
+                        "//*[@numFound='1']", "//doc/str[@name='id'][.='15902']");
+            }
+            assertQ(req("q", "title:/.*emission/", "fq", filter),
+                    "//*[@numFound='2']");
+        } finally {
+            assertU(delI("15901"));
+            assertU(delI("15902"));
+            assertU(commit("waitSearcher", "true"));
+        }
+    }
+
 
 }

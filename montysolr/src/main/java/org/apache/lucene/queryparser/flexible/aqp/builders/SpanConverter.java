@@ -16,6 +16,10 @@ import java.io.IOException;
 import java.util.*;
 
 public class SpanConverter {
+    private static final int MAX_POSITIONED_SLOP_FOR_EXACT_ALTERNATIVES = 64;
+    private static final int MAX_POSITIONED_SLOP_ALTERNATIVES = 64;
+    private static final int MAX_POSITIONED_SLOP_SEARCH_STEPS = 4096;
+    private static final SpanQuery[] EMPTY_CLAUSES = new SpanQuery[0];
 
     boolean wrapNonConvertible = false;
 
@@ -30,16 +34,18 @@ public class SpanConverter {
             return wrapBoost(new SpanTermQuery(((TermQuery) q).getTerm()), boost);
         } else if (q instanceof ConstantScoreQuery) {
             return getSpanQuery(new SpanConverterContainer(((ConstantScoreQuery) q).getQuery(), 1, true, 0.0f));
-        } else if (q instanceof WildcardQuery) {
-            return wrapBoost(new SpanMultiTermQueryWrapper<WildcardQuery>((WildcardQuery) q), boost);
-        } else if (q instanceof PrefixQuery) {
-            return wrapBoost(new SpanMultiTermQueryWrapper<PrefixQuery>((PrefixQuery) q), boost);
+        } else if (q instanceof WildcardQuery wildcardQuery) {
+            return wrapBoost(wrapMultiTermQuery(wildcardQuery), boost);
+        } else if (q instanceof PrefixQuery prefixQuery) {
+            return wrapBoost(wrapMultiTermQuery(prefixQuery), boost);
+        } else if (q instanceof MultiPhraseQuery) {
+            return wrapBoost(convertMultiPhraseToSpan(container), boost);
         } else if (q instanceof PhraseQuery) {
             return wrapBoost(convertPhraseToSpan(container), boost);
         } else if (q instanceof BooleanQuery) {
             return wrapBoost(convertBooleanToSpan(container), boost);
-        } else if (q instanceof RegexpQuery) {
-            return wrapBoost(new SpanMultiTermQueryWrapper<RegexpQuery>((RegexpQuery) q), boost);
+        } else if (q instanceof RegexpQuery regexpQuery) {
+            return wrapBoost(wrapMultiTermQuery(regexpQuery), boost);
         } else if (q instanceof DisjunctionMaxQuery) {
             return wrapBoost(convertDisjunctionQuery(container), boost);
         } else if (q instanceof BoostQuery) {
@@ -51,12 +57,6 @@ public class SpanConverter {
             return wrapBoost(convertSynonymToSpan(container), boost);
         } else if (q instanceof FunctionScoreQuery functionScoreQuery) {
             container.query = functionScoreQuery.getWrappedQuery();
-            return getSpanQuery(container);
-        } else if (q instanceof BoostQuery boostQuery) {
-            container.query = boostQuery.getQuery();
-            return getSpanQuery(container);
-        } else if (q instanceof ConstantScoreQuery constantScoreQuery) {
-            container.query = constantScoreQuery.getQuery();
             return getSpanQuery(container);
         }
 
@@ -118,15 +118,177 @@ public class SpanConverter {
         wrapNonConvertible = v;
     }
 
+    private SpanQuery convertMultiPhraseToSpan(SpanConverterContainer container) {
+        MultiPhraseQuery q = (MultiPhraseQuery) container.query;
+        Term[][] termArrays = q.getTermArrays();
+        SpanQuery[] clauses = convertTermArrays(termArrays);
+        if (clauses == null) {
+            return new EmptySpanQuery(q);
+        }
+        return convertPositionedClauses(q, clauses, q.getPositions(), q.getSlop());
+    }
+
     private SpanQuery convertPhraseToSpan(SpanConverterContainer container) {
         PhraseQuery q = (PhraseQuery) container.query;
-
-        SpanQuery[] clauses = new SpanQuery[q.getTerms().length];
-        int i = 0;
-        for (Term term : q.getTerms()) {
-            clauses[i++] = new SpanTermQuery(term);
+        Term[] terms = q.getTerms();
+        if (terms.length == 0) {
+            return new EmptySpanQuery(q);
         }
-        return new SpanNearQuery(clauses, q.getSlop() > 0 ? q.getSlop() : 1, true);
+        return convertPositionedClauses(q, convertTerms(terms),
+                q.getPositions(), q.getSlop());
+    }
+
+    private SpanQuery[] convertTerms(Term[] terms) {
+        SpanQuery[] clauses = new SpanQuery[terms.length];
+        for (int i = 0; i < terms.length; i++) {
+            clauses[i] = new SpanTermQuery(terms[i]);
+        }
+        return clauses;
+    }
+
+    private SpanQuery[] convertTermArrays(Term[][] termArrays) {
+        if (termArrays.length == 0) {
+            return EMPTY_CLAUSES;
+        }
+        SpanQuery[] clauses = new SpanQuery[termArrays.length];
+        for (int i = 0; i < termArrays.length; i++) {
+            Term[] terms = termArrays[i];
+            if (terms.length == 0) {
+                return null;
+            }
+            if (terms.length == 1) {
+                clauses[i] = new SpanTermQuery(terms[0]);
+            } else {
+                clauses[i] = new SpanOrQuery(convertTerms(terms));
+            }
+        }
+        return clauses;
+    }
+
+    private SpanQuery convertPositionedClauses(Query source, SpanQuery[] clauses,
+                                                int[] positions, int querySlop) {
+        if (clauses.length == 1) {
+            return clauses[0];
+        }
+        if (clauses.length == 0) {
+            return new EmptySpanQuery(source);
+        }
+
+        boolean hasPositionHoles = false;
+        for (int i = 1; i < positions.length; i++) {
+            hasPositionHoles |= positions[i] - positions[i - 1] > 1;
+        }
+        // SpanNear slop counts unmatched positions, not the phrase-wide move cost across holes.
+        if (querySlop > 0 && hasPositionHoles) {
+            if (querySlop > MAX_POSITIONED_SLOP_FOR_EXACT_ALTERNATIVES) {
+                return convertPositionedClausesLinearly(clauses, positions, querySlop);
+            }
+            List<SpanQuery> alternatives = new ArrayList<>();
+            int[] candidatePositions = new int[positions.length];
+            long[] positionOffsets = new long[positions.length];
+            int[] remainingSearchSteps = {MAX_POSITIONED_SLOP_SEARCH_STEPS};
+            candidatePositions[0] = 0;
+            for (long center = -((long) querySlop); center <= querySlop; center++) {
+                int remainingSlop = querySlop - (int) Math.abs(center);
+                if (!addPositionedSlopAlternatives(clauses, positions, candidatePositions,
+                        positionOffsets, 1, center, remainingSlop, alternatives,
+                        remainingSearchSteps)) {
+                    return convertPositionedClausesLinearly(clauses, positions, querySlop);
+                }
+            }
+            if (alternatives.isEmpty()) {
+                return new EmptySpanQuery(source);
+            }
+            if (alternatives.size() == 1) {
+                return alternatives.get(0);
+            }
+            return new SpanOrQuery(alternatives.toArray(new SpanQuery[0]));
+        }
+        return convertPositionedClausesLinearly(clauses, positions, querySlop);
+    }
+
+    private SpanQuery convertPositionedClausesLinearly(SpanQuery[] clauses, int[] positions,
+                                                         int querySlop) {
+        SpanNearQuery.Builder builder = new SpanNearQuery.Builder(
+                clauses[0].getField(), true);
+        builder.addClause(clauses[0]);
+        for (int i = 1; i < clauses.length; i++) {
+            int gap = positions[i] - positions[i - 1] - 1;
+            if (gap > 0) {
+                builder.addGap(gap);
+            }
+            builder.addClause(clauses[i]);
+        }
+        builder.setSlop(querySlop);
+        return builder.build();
+    }
+
+    private boolean addPositionedSlopAlternatives(SpanQuery[] clauses, int[] positions,
+                                                   int[] candidatePositions, long[] positionOffsets,
+                                                   int clauseIndex, long center, int remainingSlop,
+                                                   List<SpanQuery> alternatives,
+                                                   int[] remainingSearchSteps) {
+        if (--remainingSearchSteps[0] < 0) {
+            return false;
+        }
+        if (clauseIndex == clauses.length) {
+            if (!isLowerMedian(positionOffsets, center)) {
+                return true;
+            }
+            if (alternatives.size() >= MAX_POSITIONED_SLOP_ALTERNATIVES) {
+                return false;
+            }
+            SpanNearQuery.Builder builder = new SpanNearQuery.Builder(
+                    clauses[0].getField(), true);
+            builder.addClause(clauses[0]);
+            for (int i = 1; i < clauses.length; i++) {
+                int gap = candidatePositions[i] - candidatePositions[i - 1] - 1;
+                if (gap > 0) {
+                    builder.addGap(gap);
+                }
+                builder.addClause(clauses[i]);
+            }
+            alternatives.add(builder.setSlop(0).build());
+            return true;
+        }
+
+        long queryPosition = (long) positions[clauseIndex] - positions[0];
+        for (long offset = center - remainingSlop;
+             offset <= center + remainingSlop; offset++) {
+            long candidatePosition = queryPosition + offset;
+            if (candidatePosition <= candidatePositions[clauseIndex - 1]
+                    || candidatePosition > Integer.MAX_VALUE) {
+                continue;
+            }
+            int editCost = (int) Math.abs(offset - center);
+            if (editCost > remainingSlop) {
+                continue;
+            }
+            candidatePositions[clauseIndex] = (int) candidatePosition;
+            positionOffsets[clauseIndex] = offset;
+            if (!addPositionedSlopAlternatives(clauses, positions, candidatePositions,
+                    positionOffsets, clauseIndex + 1, center, remainingSlop - editCost,
+                    alternatives, remainingSearchSteps)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+
+    private boolean isLowerMedian(long[] positionOffsets, long center) {
+        int rank = (positionOffsets.length - 1) / 2;
+        int below = 0;
+        int atOrBelow = 0;
+        for (long offset : positionOffsets) {
+            if (offset < center) {
+                below++;
+            }
+            if (offset <= center) {
+                atOrBelow++;
+            }
+        }
+        return below <= rank && atOrBelow > rank;
     }
 
     /*
@@ -158,7 +320,14 @@ public class SpanConverter {
 
             i++;
         }
-
+        if (spanClauses.length == 1) {
+            if (o.equals(Occur.MUST) || o.equals(Occur.SHOULD)) {
+                return spanClauses[0];
+            }
+            throw new QueryNodeException(new MessageImpl(
+                    QueryParserMessages.LUCENE_QUERY_CONVERSION_ERROR, q.toString(),
+                    "A prohibited singleton cannot form a proximity span"));
+        }
         try {
             if (o.equals(Occur.MUST)) {
                 return new SpanNearQuery(spanClauses, container.slop,
@@ -203,47 +372,73 @@ public class SpanConverter {
         return new SpanOrQuery(spanClauses);
     }
 
-    class Leaf {
-        public List<BooleanClause> members = new ArrayList<BooleanClause>();
-        public BooleanClause left;
-        public Leaf right;
-
-        public Leaf(BooleanClause left, Leaf right) {
-            this.left = left;
-            this.right = right;
-        }
-    }
-
-    /*
-     * Creates a tree of the clauses, according to operator precedence:
+    /**
+     * Count a positional multi-term pattern as the single user clause it represents.
      *
-     * Thus: D +C -A -B becomes:
-     *
-     * - / \ A - / \ B + / \ C D
+     * <p>IndexSearcher applies its nested-clause limit to QueryVisitor leaves after rewriting. The
+     * normal SpanMultiTermQueryWrapper rewrite exposes each matching dictionary term as a separate
+     * leaf, even though all those terms are alternatives in one positional clause. Keep the
+     * pattern intact for that check, then use the same scoring span rewrite at weight creation
+     * (or the configured top-terms span rewrite). The query is not expanded during clause
+     * visiting, so weight creation does not repeat a prior term/state collection. The retained
+     * working-set shape is the same as existing legal SpanOr expansions (one per-term
+     * weight/postings stream), not a second term-set copy. The rewrite preserves every selected
+     * positional, payload, and scoring behavior; memory remains proportional to matching terms
+     * because each term needs its own span/postings stream.
      */
-    private Leaf constructTree(BooleanClause[] clauses) {
-        List<BooleanClause> toProcess = Arrays.asList(clauses);
-        Leaf leaf = new Leaf(null, null);
-        leaf.members = toProcess;
-
-        // from highest priority
-        // findNots(leaf);
-        // findAnds(leaf);
-        // findOrs(leaf);
-        return leaf;
+    private SpanQuery wrapMultiTermQuery(MultiTermQuery query) {
+        return new DeferredSpanMultiTermQuery(query);
     }
 
-    private void findNots(Leaf leaf) {
+    private static final class DeferredSpanMultiTermQuery extends SpanQuery {
+        private final MultiTermQuery query;
+        private final SpanMultiTermQueryWrapper.SpanRewriteMethod spanRewrite;
 
-        for (BooleanClause m : leaf.members) {
-            if (m.getOccur().equals(Occur.MUST_NOT)) {
-                leaf.members.remove(m);
-                leaf.left = m;
+        private DeferredSpanMultiTermQuery(MultiTermQuery query) {
+            this.query = query;
+            MultiTermQuery.RewriteMethod rewrite = query.getRewriteMethod();
+            this.spanRewrite =
+                    rewrite instanceof TopTermsRewrite<?> topTermsRewrite
+                            ? new SpanMultiTermQueryWrapper.TopTermsSpanBooleanQueryRewrite(
+                                    topTermsRewrite.getSize())
+                            : SpanMultiTermQueryWrapper.SCORING_SPAN_QUERY_REWRITE;
+        }
+
+        @Override
+        public String getField() {
+            return query.getField();
+        }
+
+        @Override
+        public SpanWeight createWeight(IndexSearcher searcher, ScoreMode scoreMode,
+                                       float boost) throws IOException {
+            SpanQuery expanded = spanRewrite.rewrite(searcher.getIndexReader(), query);
+            return expanded.createWeight(searcher, scoreMode, boost);
+        }
+
+        @Override
+        public void visit(QueryVisitor visitor) {
+            if (visitor.acceptField(getField())) {
+                query.visit(visitor.getSubVisitor(Occur.MUST, this));
             }
         }
 
-    }
+        @Override
+        public String toString(String field) {
+            return "SpanMultiTermQueryWrapper(" + query.toString(field) + ")";
+        }
 
+        @Override
+        public boolean equals(Object other) {
+            return sameClassAs(other)
+                    && query.equals(((DeferredSpanMultiTermQuery) other).query);
+        }
+
+        @Override
+        public int hashCode() {
+            return classHash() ^ query.hashCode();
+        }
+    }
 
     public static class ConstantPayloadFunction extends PayloadFunction {
 

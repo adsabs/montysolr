@@ -29,6 +29,7 @@ public class AqpAdsabsNodeProcessorPipeline extends QueryNodeProcessorPipeline {
         add(new AqpAdsabsFixQPOSITIONProcessor()); // handles QPHRASE:"^some phrase$" and QNORMAL:word$
         add(new AqpAdsabsQPOSITIONProcessor()); // rewrites ^author$ into a functional form
         add(new AqpQFUNCProcessor()); // prepares function node (may decide which implementation to call)
+        add(new AqpShortYearRangeProcessor()); // preserve explicit range clauses before token grouping
 
 
         // find separate tokens and join them into one 'string'
@@ -103,6 +104,9 @@ public class AqpAdsabsNodeProcessorPipeline extends QueryNodeProcessorPipeline {
         add(new MultiFieldQueryNodeProcessor());
         add(new AqpNullDefaultFieldProcessor());
 
+        if (config.get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.SOLR_READY)) {
+            add(new AqpUnfieldedSearchProcessor());
+        }
         // expands virtual fields into real fields, that can be analyzed
         // normal ways (it also adds boosts, if necessary)
         add(new AqpVirtualFieldsQueryNodeProcessor());
@@ -137,10 +141,9 @@ public class AqpAdsabsNodeProcessorPipeline extends QueryNodeProcessorPipeline {
         // this block applies only when query parser is ran inside SOLR
         if (config.get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.SOLR_READY)) {
 
-            // take the 'unfielded search' values and wrap them into edismax('xxxxx') call
-            // it will be executed/built in the 'build' phase (after processors finished)
+            // Process fielded exact queries after virtual fields expand so their
+            // exact-field markers reach every generated field alternative.
             add(new AqpUnfieldedSearchProcessor());
-
             // this takes the unfielded search (multi-token group)
             add(new AqpWhiteSpacedQueryNodeProcessor());
 
@@ -159,7 +162,7 @@ public class AqpAdsabsNodeProcessorPipeline extends QueryNodeProcessorPipeline {
         }
 
         add(new PointQueryNodeProcessor());
-        add(new PointRangeQueryNodeProcessor());
+        add(new AqpPointRangeQueryNodeProcessor());
         add(new TermRangeQueryNodeProcessor());
         add(new AqpAdsabsRegexNodeProcessor()); // wraps regex QN w/ NonAnalyzedQueryNode
 

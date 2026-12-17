@@ -19,6 +19,7 @@ dependencies {
 	implementation("org.antlr:antlr-runtime:3.5.2")
 	implementation("org.apache.solr:solr-core:9.6.1")
 	implementation("org.apache.lucene:lucene-core:9.10.0")
+	implementation("org.apache.lucene:lucene-memory:9.10.0")
 	implementation("org.apache.lucene:lucene-queryparser:9.10.0")
 	implementation("org.apache.lucene:lucene-join:9.10.0")
 	implementation("org.apache.lucene:lucene-misc:9.10.0")
@@ -28,6 +29,9 @@ dependencies {
 
 	implementation("com.google.guava:guava:33.2.1-jre")
 	implementation("com.anyascii:anyascii:0.3.2")
+
+	// Match the Log4j modules supplied by Solr 9.6.1.
+	implementation("org.apache.logging.log4j:log4j-layout-template-json:2.21.0")
 
 	testImplementation("junit:junit:4.13.2")
 	testImplementation("org.antlr:stringtemplate:3.2.1")
@@ -53,15 +57,6 @@ tasks.withType<Test>().all {
 		maxRetries.set(3)
 		maxFailures.set(10)
 		failOnPassedAfterRetry.set(false)
-	}
-}
-
-
-sourceSets {
-	main {
-		resources {
-			setSrcDirs(listOf("src/main/python"))
-		}
 	}
 }
 

@@ -159,12 +159,8 @@ public final class SimplePatternSplitTokenizer extends Tokenizer {
                         offsetStart = offset;
                     }
                 } else if (ch == -1) {
-                    if (tokenUpto > 0) {
-                        fillToken(offsetStart);
-                        return true;
-                    } else {
-                        return false;
-                    }
+                    fillToken(offsetStart);
+                    return true;
                 } else {
                     // false alarm: there was no token separator here; push back all but the first character we scanned
                     pushBack(sepUpto - 1);
@@ -257,9 +253,6 @@ public final class SimplePatternSplitTokenizer extends Tokenizer {
     private int nextCodePoint() throws IOException {
 
         int ch = nextCodeUnit();
-        if (ch == -1) {
-            return ch;
-        }
         if (Character.isHighSurrogate((char) ch)) {
             return Character.toCodePoint((char) ch, (char) nextCodeUnit());
         } else {

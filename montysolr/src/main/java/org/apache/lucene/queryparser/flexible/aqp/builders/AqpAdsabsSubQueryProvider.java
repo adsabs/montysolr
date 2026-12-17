@@ -7,19 +7,23 @@ import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.NumericDocValues;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
 import org.apache.lucene.queryparser.flexible.aqp.NestedParseException;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHandler;
+import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpANTLRNode;
+import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpFunctionQueryNode;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpRequestParams;
 import org.apache.lucene.queryparser.flexible.aqp.parser.AqpSubqueryParser;
 import org.apache.lucene.queryparser.flexible.aqp.parser.AqpSubqueryParserFull;
+import org.apache.lucene.queryparser.flexible.aqp.util.AqpQueryParserUtil;
 import org.apache.lucene.queryparser.flexible.core.QueryNodeException;
 import org.apache.lucene.queryparser.flexible.core.config.QueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.core.nodes.QueryNode;
+import org.apache.lucene.queryparser.flexible.standard.parser.EscapeQuerySyntaxImpl;
 import org.apache.lucene.search.*;
 import org.apache.lucene.search.SecondOrderCollector.FinalValueType;
-import org.apache.lucene.search.join.JoinUtil;
-import org.apache.lucene.search.join.ScoreMode;
+import org.apache.lucene.search.join.MontyNormalizingJoinUtil;
 import org.apache.lucene.search.spans.SpanNegativeIndexRangeQuery;
 import org.apache.lucene.queries.spans.SpanPositionRangeQuery;
 import org.apache.lucene.queries.spans.SpanQuery;
@@ -37,8 +41,6 @@ import org.apache.solr.schema.FieldType;
 import org.apache.solr.schema.IndexSchema;
 import org.apache.solr.schema.SchemaField;
 import org.apache.solr.search.*;
-import org.apache.lucene.search.join.JoinUtil;
-import org.apache.lucene.search.join.ScoreMode;
 import org.apache.solr.servlet.SolrRequestParsers;
 import org.apache.solr.uninverting.UninvertingReader;
 
@@ -321,23 +323,6 @@ public class AqpAdsabsSubQueryProvider implements
                 SpanConverter converter = new SpanConverter();
                 converter.setWrapNonConvertible(true);
 
-                // a field can have a different positionIncrementGap
-                int positionIncrementGap = 1;
-                String queryField = getField(query);
-                if (fp.getReq() != null) {
-                    IndexSchema schema = fp.getReq().getSchema();
-                    SchemaField field = schema.getFieldOrNull(queryField);
-                    if (field != null) {
-                        FieldType fType = field.getType();
-                        //if (!fType.isMultiValued()) {
-                        //	throw new SyntaxError("The positional search doesn't make sense for: " + query);
-                        //}
-                        positionIncrementGap = fType.getIndexAnalyzer().getPositionIncrementGap(field.getName());
-                        if (positionIncrementGap == 0)
-                            positionIncrementGap = 1;
-                    }
-                }
-
                 boolean wrapConstant = false;
                 float boostFactor = 1.0f;
                 if (query instanceof BoostQuery) {
@@ -348,7 +333,295 @@ public class AqpAdsabsSubQueryProvider implements
                     query = ((ConstantScoreQuery) query).getQuery();
                     wrapConstant = true;
                 }
+                Set<String> virtualFields = getVirtualFields(fp);
+                query = buildPositionQuery(fp, converter, query, start, end, virtualFields);
 
+                if (wrapConstant)
+                    query = new ConstantScoreQuery(query);
+                if (boostFactor != 1.0f)
+                    query = new BoostQuery(query, boostFactor);
+                return query;
+            }
+
+            private Query buildPositionQuery(FunctionQParser fp, SpanConverter converter, Query query,
+                                             int start, int end, Set<String> virtualFields)
+                    throws SyntaxError {
+                if (virtualFields.isEmpty()) {
+                    String queryField = getField(query);
+                    return createPositionQuery(fp, converter, query, queryField, start, end,
+                            getPositionIncrementGap(fp, queryField));
+                }
+                if (query instanceof BoostQuery) {
+                    return new BoostQuery(buildPositionQuery(fp, converter,
+                            ((BoostQuery) query).getQuery(), start, end, virtualFields),
+                            ((BoostQuery) query).getBoost());
+                }
+                if (query instanceof ConstantScoreQuery) {
+                    return new ConstantScoreQuery(buildPositionQuery(fp, converter,
+                            ((ConstantScoreQuery) query).getQuery(), start, end, virtualFields));
+                }
+
+                Set<String> queryFields = getFields(query);
+                if (query instanceof BooleanQuery) {
+                    if (queryFields.size() > 1
+                            && (virtualFields.isEmpty() || !virtualFields.containsAll(queryFields))) {
+                        throw new SyntaxError("`pos` queries cannot handle explicit multi-field queries; " +
+                                "only configured virtual-field compositions may be expanded.");
+                    }
+                    BooleanQuery original = (BooleanQuery) query;
+                    BooleanQuery.Builder builder = new BooleanQuery.Builder();
+                    builder.setMinimumNumberShouldMatch(original.getMinimumNumberShouldMatch());
+                    for (BooleanClause clause : original.clauses()) {
+                        builder.add(buildPositionQuery(fp, converter, clause.getQuery(), start, end, virtualFields),
+                                clause.getOccur());
+                    }
+                    return builder.build();
+                }
+
+                if (query instanceof DisjunctionMaxQuery) {
+                    if (queryFields.size() > 1
+                            && (virtualFields.isEmpty() || !virtualFields.containsAll(queryFields))) {
+                        throw new SyntaxError("`pos` queries cannot handle explicit multi-field queries; " +
+                                "only configured virtual-field compositions may be expanded.");
+                    }
+                    List<Query> disjuncts = new ArrayList<>();
+                    for (Query disjunct : ((DisjunctionMaxQuery) query).getDisjuncts()) {
+                        disjuncts.add(buildPositionQuery(fp, converter, disjunct, start, end, virtualFields));
+                    }
+                    return new DisjunctionMaxQuery(disjuncts,
+                            ((DisjunctionMaxQuery) query).getTieBreakerMultiplier());
+                }
+
+                if (queryFields.size() <= 1) {
+                    String queryField = getField(query);
+                    return createPositionQuery(fp, converter, query, queryField, start, end,
+                            getPositionIncrementGap(fp, queryField));
+                }
+                if (virtualFields.isEmpty() || !virtualFields.containsAll(queryFields)) {
+                    throw new SyntaxError("`pos` queries cannot handle explicit multi-field queries; " +
+                            "only configured virtual-field compositions may be expanded.");
+                }
+                throw new SyntaxError("`pos` cannot expand this multi-field virtual query shape.");
+            }
+
+
+            private Set<String> getVirtualFields(FunctionQParser fp) throws SyntaxError {
+                Set<String> fields = new LinkedHashSet<>();
+                if (!(fp instanceof AqpFunctionQParser)) {
+                    return fields;
+                }
+                QueryNode node = ((AqpFunctionQParser) fp).getQueryNode();
+                if (!(node instanceof AqpFunctionQueryNode)
+                        || fp.getReq() == null) {
+                    return fields;
+                }
+                AqpFunctionQueryNode functionNode = (AqpFunctionQueryNode) node;
+                AqpANTLRNode sourceNode = functionNode.getSourceNode();
+                if (sourceNode == null && !"pos".equals(functionNode.getName())) {
+                    return fields;
+                }
+                Object configured = fp.getReq().getContext().get(AqpAdsabsQParser.VIRTUAL_FIELDS_CONTEXT_KEY);
+                if (!(configured instanceof Map)) {
+                    return fields;
+                }
+                Map<?, ?> configuredFields = (Map<?, ?>) configured;
+                QueryNode argumentNode = sourceNode == null ? null : firstFunctionArgument(sourceNode);
+                String virtualField = sourceNode == null
+                        ? findVirtualFieldInOriginalInput(functionNode, configuredFields.keySet())
+                        : findVirtualField(argumentNode, configuredFields.keySet());
+                if (virtualField == null) {
+                    return fields;
+                }
+                Set<String> origins = new LinkedHashSet<>();
+                if (argumentNode != null) {
+                    collectFieldOrigins(argumentNode, origins);
+                }
+                Object physical = configuredFields.get(virtualField);
+                if (physical instanceof Map) {
+                    for (Object field : ((Map<?, ?>) physical).keySet()) {
+                        if (field instanceof String) {
+                            String physicalField = (String) field;
+                            if (!virtualField.equals(physicalField) && origins.contains(physicalField)) {
+                                return new LinkedHashSet<>();
+                            }
+                            fields.add(physicalField);
+                        }
+                    }
+                }
+                return fields;
+            }
+
+            private String findVirtualFieldInOriginalInput(AqpFunctionQueryNode functionNode,
+                                                           Set<?> configuredFields) {
+                if (functionNode.getFuncValues().isEmpty()) {
+                    return null;
+                }
+                String original = functionNode.getFuncValues().get(0).value;
+                if (original == null) {
+                    return null;
+                }
+                original = original.trim();
+                if (original.startsWith("=")) {
+                    original = original.substring(1).trim();
+                }
+                while (original.startsWith("(")) {
+                    original = original.substring(1).trim();
+                }
+                int separator = original.indexOf(':');
+                if (separator <= 0) {
+                    return null;
+                }
+                String field = original.substring(0, separator).trim();
+                return configuredFields.contains(field) ? field : null;
+            }
+
+
+            private QueryNode firstFunctionArgument(AqpANTLRNode functionNode) {
+                List<QueryNode> functionChildren = functionNode.getChildren();
+                if (functionChildren == null || functionChildren.size() < 2) {
+                    return null;
+                }
+                List<QueryNode> arguments = functionChildren.get(1).getChildren();
+                if (arguments == null || arguments.isEmpty()) {
+                    return null;
+                }
+                for (QueryNode argument : arguments) {
+                    if (!(argument instanceof AqpANTLRNode)
+                            || !"QDELIMITER".equals(((AqpANTLRNode) argument).getTokenName())) {
+                        return argument;
+                    }
+                }
+                return null;
+            }
+
+            private String sourceFieldName(AqpANTLRNode field) throws SyntaxError {
+                List<QueryNode> children = field.getChildren();
+                if (children == null || children.size() < 2
+                        || !(children.get(0) instanceof AqpANTLRNode)) {
+                    return null;
+                }
+                String name = ((AqpANTLRNode) children.get(0)).getTokenInput();
+                if (name == null) {
+                    return null;
+                }
+                try {
+                    return EscapeQuerySyntaxImpl.discardEscapeChar(name).toString();
+                } catch (QueryNodeException error) {
+                    throw new SyntaxError("Invalid positional field name", error);
+                }
+            }
+
+            private String findVirtualField(QueryNode node, Set<?> configuredFields) throws SyntaxError {
+                if (node instanceof AqpFunctionQueryNode) {
+                    AqpFunctionQueryNode function = (AqpFunctionQueryNode) node;
+                    if (!"constant".equals(function.getName()) && !"boost".equals(function.getName())) {
+                        return null;
+                    }
+                    AqpANTLRNode source = function.getSourceNode();
+                    return source == null ? null
+                            : findVirtualField(firstFunctionArgument(source), configuredFields);
+                }
+                if (!(node instanceof AqpANTLRNode)) {
+                    return null;
+                }
+                AqpANTLRNode ast = (AqpANTLRNode) node;
+                if ("QFUNC".equals(ast.getTokenName())) {
+                    List<QueryNode> children = ast.getChildren();
+                    if (children == null || children.isEmpty()
+                            || !(children.get(0) instanceof AqpANTLRNode)) {
+                        return null;
+                    }
+                    String function = ((AqpANTLRNode) children.get(0)).getTokenInput();
+                    if (function != null && function.endsWith("(")) {
+                        function = function.substring(0, function.length() - 1);
+                    }
+                    if (!"constant".equals(function) && !"boost".equals(function)) {
+                        return null;
+                    }
+                    return findVirtualField(firstFunctionArgument(ast), configuredFields);
+                }
+                if ("FIELD".equals(ast.getTokenName())) {
+                    String field = sourceFieldName(ast);
+                    if (field != null) {
+                        return configuredFields.contains(field) ? field : null;
+                    }
+                }
+                List<QueryNode> children = ast.getChildren();
+                if (children == null || children.isEmpty()) {
+                    return null;
+                }
+                if ("MODIFIER".equals(ast.getTokenName()) || "TMODIFIER".equals(ast.getTokenName())) {
+                    for (QueryNode child : children) {
+                        String field = findVirtualField(child, configuredFields);
+                        if (field != null) {
+                            return field;
+                        }
+                    }
+                    return null;
+                }
+                return findVirtualField(children.get(0), configuredFields);
+            }
+
+            private void collectFieldOrigins(QueryNode node, Set<String> origins) throws SyntaxError {
+                if (node instanceof AqpFunctionQueryNode) {
+                    AqpANTLRNode source = ((AqpFunctionQueryNode) node).getSourceNode();
+                    if (source != null) {
+                        collectFieldOrigins(firstFunctionArgument(source), origins);
+                    }
+                    return;
+                }
+                if (!(node instanceof AqpANTLRNode)) {
+                    return;
+                }
+                AqpANTLRNode ast = (AqpANTLRNode) node;
+                if ("FIELD".equals(ast.getTokenName())) {
+                    String field = sourceFieldName(ast);
+                    if (field != null) {
+                        origins.add(field);
+                    }
+                }
+                List<QueryNode> children = ast.getChildren();
+                if (children != null) {
+                    for (QueryNode child : children) {
+                        collectFieldOrigins(child, origins);
+                    }
+                }
+            }
+
+
+            private Query createPositionQuery(FunctionQParser fp, SpanConverter converter, Query query, String queryField,
+                                              int start, int end, int positionIncrementGap)
+                    throws SyntaxError {
+                boolean positionalConjunction = query instanceof BooleanQuery
+                        && ((BooleanQuery) query).clauses().size() > 1
+                        && ((BooleanQuery) query).clauses().stream()
+                        .allMatch(clause -> clause.getOccur() == BooleanClause.Occur.MUST);
+
+                if (positionalConjunction) {
+                    BooleanQuery.Builder positionalQuery = new BooleanQuery.Builder();
+                    for (BooleanClause clause : ((BooleanQuery) query).clauses()) {
+                        SpanQuery clauseSpan;
+                        try {
+                            clauseSpan = converter.getSpanQuery(
+                                    new SpanConverterContainer(clause.getQuery(), 1, true));
+                        } catch (QueryNodeException e) {
+                            SyntaxError ex = new SyntaxError(e.getMessage(), e);
+                            ex.setStackTrace(e.getStackTrace());
+                            throw ex;
+                        }
+                        Query clauseQuery;
+                        if (start < 0 || end < 0) {
+                            clauseQuery = new SpanNegativeIndexRangeQuery(
+                                    clauseSpan, queryField, start, end,
+                                    fp.getReq().getSchema().getIndexAnalyzer());
+                        } else {
+                            clauseQuery = new SpanPositionRangeQuery(clauseSpan,
+                                    (start - 1) * positionIncrementGap, end * positionIncrementGap);
+                        }
+                        positionalQuery.add(clauseQuery, BooleanClause.Occur.MUST);
+                    }
+                    return positionalQuery.build();
+                }
 
                 SpanQuery spanQuery;
                 try {
@@ -360,68 +633,89 @@ public class AqpAdsabsSubQueryProvider implements
                 }
 
                 if (start < 0 || end < 0) {
-                    query = new SpanNegativeIndexRangeQuery(spanQuery, queryField, start, end, positionIncrementGap);
-                } else {
-                    query = new SpanPositionRangeQuery(spanQuery, (start - 1) * positionIncrementGap, end * positionIncrementGap); //lucene counts from zeroes
+                    return new SpanNegativeIndexRangeQuery(spanQuery, queryField, start, end,
+                            fp.getReq().getSchema().getIndexAnalyzer());
                 }
-
-                if (wrapConstant)
-                    query = new ConstantScoreQuery(query);
-                if (boostFactor != 1.0f)
-                    query = new BoostQuery(query, boostFactor);
-                return query;
+                return new SpanPositionRangeQuery(spanQuery,
+                        (start - 1) * positionIncrementGap, end * positionIncrementGap);
             }
 
-            private String getField(Query query) throws SyntaxError {
+            private int getPositionIncrementGap(FunctionQParser fp, String fieldName) {
+                int positionIncrementGap = 1;
+                if (fp.getReq() != null) {
+                    IndexSchema schema = fp.getReq().getSchema();
+                    SchemaField field = schema.getFieldOrNull(fieldName);
+                    if (field != null) {
+                        FieldType fType = field.getType();
+                        positionIncrementGap = fType.getIndexAnalyzer().getPositionIncrementGap(field.getName());
+                        if (positionIncrementGap == 0)
+                            positionIncrementGap = 1;
+                    }
+                }
+                return positionIncrementGap;
+            }
 
+            private Set<String> getFields(Query query) {
+                Set<String> fields = new LinkedHashSet<>();
                 if (query instanceof TermQuery) {
-                    return ((TermQuery) query).getTerm().field();
-                } else if (query instanceof SynonymQuery) {
-                    for (Term t : ((SynonymQuery) query).getTerms()) {
-                        return t.field();
+                    fields.add(((TermQuery) query).getTerm().field());
+                } else if (query instanceof PhraseQuery) {
+                    for (Term t : ((PhraseQuery) query).getTerms()) {
+                        fields.add(t.field());
                     }
-                } else if (query instanceof BooleanQuery) {
-                    HashSet<String> s = new HashSet<String>();
-                    for (BooleanClause c : ((BooleanQuery) query).clauses()) {
-                        s.add(getField(c.getQuery()));
-                    }
-
-                    if (s.size() > 1) {
-                        throw new SyntaxError("`pos` queries cannot handle boolean queries that span multiple fields, " +
-                                "including virtual field queries. Try using a non-virtual field instead.");
-                    }
-
-                    return (String) s.toArray()[0];
-                } else if (query instanceof BoostQuery) {
-                    return getField(((BoostQuery) query).getQuery());
-                } else if (query instanceof ConstantScoreQuery) {
-                    return getField(((ConstantScoreQuery) query).getQuery());
-                } else if (query instanceof MultiTermQuery) {
-                    return ((MultiTermQuery) query).getField();
-                } else if (query instanceof DisjunctionMaxQuery) {
-                    String field = null;
-
-                    for (Query q : ((DisjunctionMaxQuery) query).getDisjuncts()) {
-                        String f = getField(q);
-
-                        if (field == null) {
-                            field = f;
-                        } else if (!field.equals(f)) {
-                            throw new SyntaxError("`pos` queries cannot handle disjunction queries that span multiple fields, " +
-                                    "including virtual field queries. Try using a non-virtual field instead.");
+                } else if (query instanceof MultiPhraseQuery) {
+                    for (Term[] terms : ((MultiPhraseQuery) query).getTermArrays()) {
+                        for (Term t : terms) {
+                            fields.add(t.field());
                         }
                     }
-
-                    return field;
+                } else if (query instanceof SynonymQuery) {
+                    for (Term t : ((SynonymQuery) query).getTerms()) {
+                        fields.add(t.field());
+                    }
+                } else if (query instanceof BooleanQuery) {
+                    for (BooleanClause c : ((BooleanQuery) query).clauses()) {
+                        fields.addAll(getFields(c.getQuery()));
+                    }
+                } else if (query instanceof BoostQuery) {
+                    fields.addAll(getFields(((BoostQuery) query).getQuery()));
+                } else if (query instanceof ConstantScoreQuery) {
+                    fields.addAll(getFields(((ConstantScoreQuery) query).getQuery()));
+                } else if (query instanceof FunctionScoreQuery functionScoreQuery) {
+                    fields.addAll(getFields(functionScoreQuery.getWrappedQuery()));
+                } else if (query instanceof MultiTermQuery) {
+                    fields.add(((MultiTermQuery) query).getField());
+                } else if (query instanceof DisjunctionMaxQuery) {
+                    for (Query q : ((DisjunctionMaxQuery) query).getDisjuncts()) {
+                        fields.addAll(getFields(q));
+                    }
                 } else {
-                    // last resort
-                    return query.toString().split(":")[0];
+                    fields.add(query.toString().split(":")[0]);
                 }
+                return fields;
+            }
 
-                return null;
+
+            private String getField(Query query) throws SyntaxError {
+                Set<String> fields = getFields(query);
+                if (fields.size() > 1) {
+                    throw new SyntaxError("`pos` queries cannot handle boolean queries that span multiple fields, " +
+                            "including virtual field queries. Try using a non-virtual field instead.");
+                }
+                return fields.isEmpty() ? null : fields.iterator().next();
             }
         });
 
+        /* @api.doc
+         *
+         * same(fieldA:..., fieldB:...[, slop])
+         *
+         * Match two stored multi-valued fields at ordinals no more than slop
+         * apart in either direction. Slop defaults to zero (the same slot).
+         * The ordering is the stored value order, not Lucene token positions.
+         * Request-level boost, bq, and bf do not change slot membership.
+         */
+        parsers.put("same", new SameFieldSubQueryParser());
         /* @api.doc
          *
          * def classic_relevance(query, ratio=0.5):
@@ -535,12 +829,7 @@ public class AqpAdsabsSubQueryProvider implements
          */
         parsers.put("topn", new AqpSubqueryParserFull() {
             public Query parse(FunctionQParser fp) throws SyntaxError {
-                int topN = -1;
-                try {
-                    topN = fp.parseInt();
-                } catch (NumberFormatException e) {
-                    throw new SyntaxError("The function signature is topn(int, query, [sort order]). Error: " + e.getMessage());
-                }
+                int topN = fp.parseInt();
 
                 if (topN < 1) {  //|| topN > 50000 - previously, i was limiting the fields
                     throw new SyntaxError("Hmmm, the first argument of your operator must be a positive number.");
@@ -558,11 +847,7 @@ public class AqpAdsabsSubQueryProvider implements
                     sortOrRank = fp.parseId();
                 }
 
-                sortOrRank = sortOrRank.toLowerCase();
-
-                if (sortOrRank.contains("\"") || sortOrRank.contains("'")) {
-                    sortOrRank = sortOrRank.substring(1, sortOrRank.length() - 1);
-                }
+                sortOrRank = AqpQueryParserUtil.dequote(sortOrRank).toLowerCase(Locale.ROOT);
 
                 SortSpec sortSpec = SortSpecParsing.parseSortSpec(sortOrRank, fp.getReq());
 
@@ -585,7 +870,7 @@ public class AqpAdsabsSubQueryProvider implements
                             new SecondOrderCollectorTopN(sortOrRank, topN, sortOrder));
                 }
 
-                return AqpScoringQueryNodeBuilder.wrapQuery(q, "cite_read_boost", 0.5f);
+                return q;
             }
         });
 
@@ -698,8 +983,9 @@ public class AqpAdsabsSubQueryProvider implements
                 SolrQueryRequest req = fp.getReq();
                 try {
                     // XXX: not sure if i can use several fields: citationSearchIdField
-                    return JoinUtil.createJoinQuery("bibcode", false, "reference", innerQuery,
-                            req.getSearcher(), ScoreMode.Avg);
+                    Analyzer toAnalyzer = req.getSchema().getFieldType("reference").getIndexAnalyzer();
+                    return MontyNormalizingJoinUtil.createJoinQuery("bibcode", "reference", toAnalyzer,
+                            innerQuery, req.getSearcher());
                 } catch (IOException e) {
                     throw new SyntaxError(e.getMessage());
                 }
@@ -725,8 +1011,9 @@ public class AqpAdsabsSubQueryProvider implements
                 Query innerQuery = fp.parseNestedQuery();
                 SolrQueryRequest req = fp.getReq();
                 try {
-                    return JoinUtil.createJoinQuery("bibcode", false, "citation", innerQuery,
-                            req.getSearcher(), ScoreMode.Avg);
+                    Analyzer toAnalyzer = req.getSchema().getFieldType("citation").getIndexAnalyzer();
+                    return MontyNormalizingJoinUtil.createJoinQuery("bibcode", "citation", toAnalyzer,
+                            innerQuery, req.getSearcher());
                 } catch (IOException e) {
                     throw new SyntaxError(e.getMessage());
                 }
@@ -945,97 +1232,65 @@ public class AqpAdsabsSubQueryProvider implements
         parsers.put("edismax_combined_aqp", new AqpSubqueryParserFull() { // will decide whether new aqp() parse is needed
             public Query parse(FunctionQParser fp) throws SyntaxError {
                 final String original = fp.getString();
-                //System.out.println("edismax fed: " + original);
                 QParser eqp = fp.subQuery(original, "adismax");
                 Query q = eqp.getQuery();
-                //System.out.println("edismax produced: " + q);
                 return simplify(q);
-            }
-
-            protected Query swimDeep(DisjunctionMaxQuery query) throws SyntaxError {
-                List<Query> parts = new ArrayList<>(query.getDisjuncts());
-                for (int i = 0; i < parts.size(); i++) {
-                    Query oldQ = parts.get(i);
-                    String field = null;
-                    if (oldQ instanceof TermQuery) {
-                        field = toBeAnalyzedAgain(((TermQuery) oldQ));
-                    } else if (oldQ instanceof BooleanQuery) {
-                        List<BooleanClause> clauses = ((BooleanQuery) oldQ).clauses();
-                        if (clauses.size() > 0) {
-                            Query firstQuery = clauses.get(0).getQuery();
-                            if (firstQuery instanceof TermQuery) {
-                                field = toBeAnalyzedAgain(((TermQuery) firstQuery));
-                            }
-                        }
-                    }
-                    if (field != null) {
-                        parts.set(i, reAnalyze(field, getParser().getString(),
-                                oldQ.getClass().isInstance(BoostQuery.class) ? ((BoostQuery) oldQ).getBoost() : null));
-                    } else {
-                        parts.set(i, swimDeep(oldQ));
-                    }
-                }
-                return query;
-            }
-
-            private String toBeAnalyzedAgain(TermQuery q) {
-                //String f = q.getTerm().field();
-                //if (f.equals("author")) {
-                //  return "author";
-                //}
-                return null;
-                //return f; // always re-analyze
-            }
-
-            private Query reAnalyze(String field, String value, Float boost) throws SyntaxError {
-                QParser fParser = getParser();
-                //System.out.println(field+ ":"+fParser.getString() + "|value=" + value);
-                QParser aqp = fParser.subQuery(field + ":" + fParser.getString(), "aqp");
-                Query q = aqp.getQuery();
-                if (boost != null && boost != 1.0f) {
-                    q = new BoostQuery(q, boost);
-                }
-                return q;
             }
         });
         parsers.put("edismax_always_aqp", new AqpSubqueryParserFull() { // will use edismax to create top query, but the rest is done by aqp
             public Query parse(FunctionQParser fp) throws SyntaxError {
                 final String original = fp.getString();
+                final boolean exactSearch = original.startsWith("{!adismax")
+                        && original.contains("aqp.exact.search=true");
+                final int localParamsEnd = original.indexOf('}');
+                final String queryText = localParamsEnd >= 0
+                        ? original.substring(localParamsEnd + 1)
+                        : original;
                 QParser eqp = fp.subQuery("xxx", "adismax");
-                fp.setString(original);
                 Query q = eqp.getQuery();
-                return simplify(reParse(q, fp, (Class<?>) null));
+                fp.setString(queryText);
+                return simplify(reParse(q, fp, Boolean.valueOf(exactSearch), TermQuery.class));
             }
 
             protected Query swimDeep(DisjunctionMaxQuery query) throws SyntaxError {
-                List<Query> parts = new ArrayList<>(query.getDisjuncts());
-                for (int i = 0; i < parts.size(); i++) {
-                    Query oldQ = parts.get(i);
+                List<Query> parts = new ArrayList<>(query.getDisjuncts().size());
+                for (Query oldQ : query.getDisjuncts()) {
+                    Query candidate = oldQ;
+                    Float boost = null;
+                    if (candidate instanceof BoostQuery) {
+                        boost = ((BoostQuery) candidate).getBoost();
+                        candidate = ((BoostQuery) candidate).getQuery();
+                    }
                     String field = null;
-                    if (oldQ instanceof TermQuery) {
-                        field = ((TermQuery) oldQ).getTerm().field();
-                    } else if (oldQ instanceof BooleanQuery) {
-                        List<BooleanClause> clauses = ((BooleanQuery) oldQ).clauses();
+                    if (candidate instanceof TermQuery) {
+                        field = ((TermQuery) candidate).getTerm().field();
+                    } else if (candidate instanceof BooleanQuery) {
+                        List<BooleanClause> clauses = ((BooleanQuery) candidate).clauses();
                         if (clauses.size() > 0) {
                             Query firstQuery = clauses.get(0).getQuery();
+                            if (firstQuery instanceof BoostQuery) {
+                                firstQuery = ((BoostQuery) firstQuery).getQuery();
+                            }
                             if (firstQuery instanceof TermQuery) {
                                 field = ((TermQuery) firstQuery).getTerm().field();
                             }
                         }
                     }
                     if (field != null) {
-                        parts.set(i, reAnalyze(field, getParser().getString(),
-                                oldQ.getClass().isInstance(BoostQuery.class) ? ((BoostQuery) oldQ).getBoost() : null));
+                        parts.add(reAnalyze(field, getParser().getString(), boost));
                     } else {
-                        parts.set(i, swimDeep(oldQ));
+                        parts.add(swimDeep(oldQ));
                     }
                 }
-                return query;
+                return new DisjunctionMaxQuery(parts, query.getTieBreakerMultiplier());
             }
 
             private Query reAnalyze(String field, String value, Float boost) throws SyntaxError {
                 QParser fParser = getParser();
-                QParser aqp = fParser.subQuery(field + ":" + fParser.getString(), "aqp");
+                boolean exactSearch = Boolean.TRUE.equals(getReParseContext());
+                String exactPrefix = exactSearch ? "=" : "";
+                QParser aqp = fParser.subQuery(exactPrefix + field + ":(" + getOriginalInput() + ")", "aqp");
+                AqpAdsabsQParser.markGeneratedFieldQuery(aqp);
                 Query q = aqp.getQuery();
                 if (boost != null && boost != 1.0f) {
                     q = new BoostQuery(q, boost);
@@ -1114,7 +1369,7 @@ public class AqpAdsabsSubQueryProvider implements
 
                 SolrQueryRequest req = fp.getReq();
                 String input = fp.getString();
-                String filterName = input.substring(1, input.length() - 1).trim();
+                String filterName = input.trim();
 
 
                 // pick the content stream (actually a filter)

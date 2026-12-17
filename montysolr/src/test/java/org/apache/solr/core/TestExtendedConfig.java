@@ -22,8 +22,10 @@ import monty.solr.util.MontySolrSetup;
 import monty.solr.util.SolrTestSetup;
 import org.apache.solr.common.params.SolrParams;
 import org.apache.solr.handler.AdsConfigHandler;
+import org.apache.solr.security.PermissionNameProvider.Name;
 import org.junit.BeforeClass;
 
+import java.util.Set;
 
 public class TestExtendedConfig extends MontySolrAbstractTestCase {
 
@@ -36,12 +38,42 @@ public class TestExtendedConfig extends MontySolrAbstractTestCase {
         SolrTestSetup.initCore(configString, schemaString);
     }
 
-
-    public void testExtendedConfig() {
-        AdsConfigHandler handler = (AdsConfigHandler) h.getCore().getRequestHandler("/ads-config");
+    public void testNamedAndScalarConfigurationSections() {
+        AdsConfigHandler handler = handler();
         SolrParams defaults = handler.getParams("defaults");
         assertEquals("false", defaults.get("spellcheck.onlyMorePopular"));
         SolrParams test = handler.getParams("testVal");
         assertEquals("testValue", test.get("testVal"));
+    }
+
+    public void testListConfigurationPreservesValuesAndUnknownSectionsAreEmpty() {
+        AdsConfigHandler handler = handler();
+        assertTrue(handler.hasParams("query"));
+        SolrParams query = handler.getParams("query");
+        assertEquals(Set.of("all", "false"), Set.of(query.get("0"), query.get("1")));
+
+        assertFalse(handler.hasParams("unconfigured"));
+        assertFalse(handler.getParams("unconfigured").getParameterNamesIterator().hasNext());
+    }
+
+    public void testHandlerDefaultsReachTheRequest() {
+        assertQ(
+                req("qt", "/ads-config", "echoParams", "all"),
+                "//lst[@name='params']/str[@name='spellcheck.count'][.='1']");
+    }
+
+    public void testDescriptionReportsInitializedConfigurationSections() {
+        String description = handler().getDescription();
+        assertTrue(description, description.startsWith("Current config: "));
+        assertTrue(description, description.contains("spellcheck.count=1"));
+        assertTrue(description, description.contains("testVal=testValue"));
+    }
+
+    public void testHandlerAdvertisesTheCoreEditPermission() {
+        assertEquals(Name.CORE_EDIT_PERM, handler().getPermissionName(null));
+    }
+
+    private static AdsConfigHandler handler() {
+        return (AdsConfigHandler) h.getCore().getRequestHandler("/ads-config");
     }
 }

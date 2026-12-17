@@ -5,15 +5,28 @@ import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.Tokenizer;
 import org.apache.lucene.analysis.core.KeywordTokenizer;
+import org.apache.lucene.analysis.miscellaneous.LimitTokenCountFilter;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
+import org.apache.lucene.analysis.tokenattributes.PayloadAttribute;
+import org.apache.lucene.analysis.tokenattributes.TypeAttribute;
 
 import java.io.Reader;
 import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class TestPythonicAuthorNormalizeFilter extends MontySolrAbstractLuceneTestCase {
-
+    public void testRejectsAnUnknownNameOrderOption() {
+        var error =
+                expectThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new PythonicAuthorNormalizeFilterFactory(
+                                        new HashMap<>(Map.of("nameOrder", "familyFirst"))));
+        assertTrue(error.getMessage(), error.getMessage().contains("nameOrder"));
+    }
 
     public void test() throws Exception {
 
@@ -24,7 +37,7 @@ public class TestPythonicAuthorNormalizeFilter extends MontySolrAbstractLuceneTe
         compare("Epstein, Brian, The Fifth Beatle", "Epstein, Brian, The Fifth Beatle", "Epstein, Brian");
         compare("Michael Edward Peskin", "Michael Edward Peskin,", "Peskin, Michael Edward");
         compare("M.E. Peskin", "M.E. Peskin,", "Peskin, M. E.");
-        compare("M.E.Peskin", "M.E.Peskin,", "Peskin., M. E."); // to me this seems a bug of the python parser (?)
+        compare("M.E.Peskin", "M.E.Peskin,", "Peskin., M. E."); // Retain the parser's trailing-period behavior.
         compare("Ronaldo", "Ronaldo,");
         compare("Cantina Octavia Jones-Smith", "Cantina Octavia Jones-Smith,", "Jones-Smith, Cantina Octavia");
         compare("Jean-Luc Picard", "Jean-Luc Picard,", "Picard, Jean-Luc");
@@ -81,6 +94,115 @@ public class TestPythonicAuthorNormalizeFilter extends MontySolrAbstractLuceneTe
             analyzer.close();
         }
     }
+
+    public void testWildcardAuthorAndNormalizedAliasesKeepTheirOwnSourcePayloads()
+            throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            assertEquals(
+                    List.of(
+                            new NameToken("Maestro, J?", "Maestro, J?", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken("Ringo Starr,", "Ringo Starr,", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken(
+                                    "Starr, Ringo", "Ringo Starr,", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Maestro, J?;Ringo Starr"));
+        }
+    }
+
+    public void testWildcardWithoutCommaKeepsItsSearchTermAndCanonicalSource() throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            assertEquals(
+                    List.of(new NameToken("Mae*", "Mae*,", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Mae*"));
+        }
+    }
+
+    public void testWildcardsInsideNaturalOrderAuthorsDoNotCreateReorderedAliases()
+            throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            assertEquals(
+                    List.of(
+                            new NameToken("John Sm*th", "John Sm*th,", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken("John Sm?th", "John Sm?th,", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "John Sm*th;John Sm?th"));
+        }
+    }
+
+    public void testBlankMiddleEntryDoesNotBorrowThePrecedingAuthorsNormalizedName()
+            throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            assertEquals(
+                    List.of(
+                            new NameToken("Ringo Starr,", "Ringo Starr,", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken("Starr, Ringo", "Ringo Starr,", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken("", ",", AuthorUtils.AUTHOR_INPUT),
+                            new NameToken("Maestro, J", "Maestro, J", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Ringo Starr;;Maestro, J"));
+        }
+    }
+
+    public void testNameWithFirstAndMiddleButNoSurnameIsRejected() throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            // The title before the two suffixes prevents the parser from recovering a surname.
+            assertEquals(List.of(), names(analyzer, "John Paul Dr Jr, Sr"));
+            assertEquals(
+                    List.of(new NameToken("Maestro, J", "Maestro, J", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Maestro, J"));
+        }
+    }
+
+    public void testSeparatorsWithoutAuthorTextProduceNoNames() throws Exception {
+        try (var analyzer = authorAnalyzer(false)) {
+            assertEquals(List.of(), names(analyzer, ";;"));
+        }
+    }
+
+    public void testReusedAnalyzerDoesNotEmitBufferedNamesFromAnEarlierLimitedStream()
+            throws Exception {
+        try (var analyzer = authorAnalyzer(true)) {
+            assertEquals(
+                    List.of(
+                            new NameToken(
+                                    "Ringo Starr,", "Ringo Starr,", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Ringo Starr;Jean Luc Picard"));
+            assertEquals(
+                    List.of(new NameToken("Boser, S", "Boser, S", AuthorUtils.AUTHOR_INPUT)),
+                    names(analyzer, "Boser, S"));
+        }
+    }
+
+    private static Analyzer authorAnalyzer(boolean limit) {
+        return new Analyzer() {
+            @Override
+            protected TokenStreamComponents createComponents(String fieldName) {
+                var tokenizer = new KeywordTokenizer();
+                TokenStream normalized = new PythonicAuthorNormalizerFilter(tokenizer);
+                return new TokenStreamComponents(
+                        tokenizer,
+                        limit ? new LimitTokenCountFilter(normalized, 1, false) : normalized);
+            }
+        };
+    }
+
+    private static List<NameToken> names(Analyzer analyzer, String input) throws Exception {
+        List<NameToken> tokens = new ArrayList<>();
+        try (var stream = analyzer.tokenStream("author", input)) {
+            var terms = stream.addAttribute(CharTermAttribute.class);
+            var payload = stream.addAttribute(PayloadAttribute.class);
+            var type = stream.addAttribute(TypeAttribute.class);
+            stream.reset();
+            while (stream.incrementToken()) {
+                tokens.add(
+                        new NameToken(
+                                terms.toString(),
+                                payload.getPayload().utf8ToString(),
+                                type.type()));
+            }
+            stream.end();
+        }
+        return tokens;
+    }
+
+    private record NameToken(String term, String original, String type) {}
 
     private ArrayList<String> collect(Analyzer analyzer, String input) throws Exception {
         TokenStream stream = analyzer.tokenStream("author", new StringReader(input));

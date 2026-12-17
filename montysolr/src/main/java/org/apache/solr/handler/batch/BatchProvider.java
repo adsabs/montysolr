@@ -11,6 +11,11 @@ import org.apache.solr.search.QParserPlugin;
 import org.apache.solr.search.QueryParsing;
 import org.apache.solr.search.SyntaxError;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
+
 public abstract class BatchProvider implements BatchProviderI {
 
     private Query query = null;
@@ -35,6 +40,10 @@ public abstract class BatchProvider implements BatchProviderI {
 
     public void setQuery(Query query) {
         this.query = query;
+    }
+
+    BufferedReader openBatchInput(File input) throws IOException {
+        return new BufferedReader(new FileReader(input));
     }
 
     public Query getQuery(SolrQueryRequest req) throws SyntaxError {

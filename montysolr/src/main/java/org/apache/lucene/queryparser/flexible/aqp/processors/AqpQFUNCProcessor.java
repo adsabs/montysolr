@@ -66,9 +66,10 @@ public class AqpQFUNCProcessor extends AqpQProcessor {
         if (((AqpANTLRNode) children.get(children.size() - 1)).getTokenName().equals("RPAREN")) {
             CharStream inputStream = AqpQProcessor.getInputStream(node);
             AqpANTLRNode funcTail = (AqpANTLRNode) children.get(children.size() - 1);
-            OriginalInput originalInput = new OriginalInput(inputStream.substring(funcHead.getInputTokenEnd(), funcTail.getInputTokenStart()),
-                    funcHead.getInputTokenStart(),
-                    funcHead.getInputTokenEnd());
+            int bodyStart = funcHead.getInputTokenEnd() + 1;
+            int bodyEnd = funcTail.getInputTokenStart() - 1;
+            OriginalInput originalInput = new OriginalInput(inputStream.substring(bodyStart, bodyEnd),
+                    bodyStart, bodyEnd);
 
             ArrayList<OriginalInput> values = new ArrayList<OriginalInput>();
             int start = funcHead.getInputTokenEnd() + 1;
@@ -86,7 +87,9 @@ public class AqpQFUNCProcessor extends AqpQProcessor {
             }
             stop = funcTail.getInputTokenEnd() - 1;
             values.add(new OriginalInput(inputStream.substring(start, stop), start, stop));
-            return new AqpFunctionQueryNode(funcName, builder, originalInput, values);
+            AqpFunctionQueryNode functionNode = new AqpFunctionQueryNode(funcName, builder, originalInput, values);
+            functionNode.setSourceNode(node);
+            return functionNode;
         } else { // the old semantics when we try hard to discover elements of the function
             return new AqpFunctionQueryNode(funcName, builder, (AqpANTLRNode) children.get(1));
         }

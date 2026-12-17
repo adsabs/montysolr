@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<schema name="citation-cache-docvalues" version="1.6">
+  <types>
+    <fieldType name="string" class="solr.StrField" sortMissingLast="true"/>
+    <fieldType name="int" class="solr.IntPointField"/>
+  </types>
+  <fields>
+    <field name="id" type="string" indexed="true" stored="true"
+           required="true" multiValued="false" docValues="true"/>
+    <field name="identifier" type="string" indexed="true" stored="true"
+           multiValued="true" docValues="true"/>
+    <field name="lateIdentifier" type="string" indexed="true" stored="true"
+           multiValued="false" docValues="true"/>
+    <field name="indexOnlyIdentifier" type="string" indexed="true" stored="false"
+           multiValued="false" docValues="false"/>
+    <field name="numericIdentifier" type="int" indexed="true" stored="true"
+           multiValued="true" docValues="true"/>
+    <field name="singleIdentifier" type="int" indexed="true" stored="true"
+           multiValued="false" docValues="true"/>
+    <field name="reference" type="string" indexed="true" stored="true"
+           multiValued="true" docValues="true"/>
+    <field name="citation" type="string" indexed="true" stored="true"
+           multiValued="true" docValues="true"/>
+  </fields>
+  <uniqueKey>id</uniqueKey>
+</schema>

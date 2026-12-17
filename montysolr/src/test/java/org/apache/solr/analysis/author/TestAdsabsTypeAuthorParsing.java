@@ -140,6 +140,7 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                             "Gonzalez Alfonso, E=>González Alfonso, E",
                             "Chyelkovae,=>Chýlková,",
                             "stoklasova,=>stoklasová,",
+                            "wang, i=>wang, y",
                             "orlitova,=>orlitová,"
                     }
             ));
@@ -281,6 +282,11 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertU(adoc(F.ID, "301", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Gopal-Krishna, Jewell"));
         assertU(adoc(F.ID, "302", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Gopal-Krishna, J"));
 
+        assertU(adoc(F.ID, "310", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Christensen-Dalsgaard, J"));
+        assertU(adoc(F.ID, "311", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Christensen Dalsgaard, J"));
+        assertU(adoc(F.ID, "312", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Christensen-Dalsgaard, Jane"));
+        assertU(adoc(F.ID, "313", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Christensen, J"));
+
         assertU(adoc(F.ID, "400", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Moon, Dae-Sik"));
         assertU(adoc(F.ID, "401", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Moon, Dae- Sik"));
         assertU(adoc(F.ID, "402", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Moon, D. -S."));
@@ -307,7 +313,21 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                 F.AUTHOR, "Baz, Baz|\\u8349")); // 草
 
         assertU(adoc(F.ID, "601", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Wyrzykowski, Ł"));
+        assertU(adoc(F.ID, "900", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Wang, I"));
+        assertU(adoc(F.ID, "901", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Wang, Y"));
+        assertU(adoc(F.ID, "902", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Wang, I A"));
+        assertU(adoc(F.ID, "903", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Wång, I"));
 
+        assertU(adoc(F.ID, "23300", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Moss, Adam", "first_author", "Moss, Adam"));
+        assertU(adoc(F.ID, "23301", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Moss, Adam", "first_author", "moss, adam"));
+        assertU(adoc(F.ID, "23302", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Moss, Adamson", "first_author", "Moss, Adamson"));
+        assertU(adoc(F.ID, "23303", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Mōss, Adam", "first_author", "Mōss, Adam"));
+        assertU(adoc(F.ID, "23304", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Moss, A", "first_author", "Moss, A"));
         assertU(commit());
 
         //dumpDoc(null, "id", "author");
@@ -329,31 +349,126 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
     }
 
+    @Override
+    public void tearDown() throws Exception {
+        try {
+            assertU(delQ("*:*"));
+            assertU(commit());
+        } finally {
+            super.tearDown();
+        }
+    }
 
     public void xtestX() throws Exception {
         assertAuthorResults("\"adamczuk, molja k\"", "21");
-
     }
 
-    public void testAuthorParsingUseCases() throws Exception {
-        assertU(adoc(F.ID, "700", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Krivodubski, V"));
-        assertU(adoc(F.ID, "701", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Krivodubski,"));
-        assertU(adoc(F.ID, "702", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Herrera-Camus, Ana"));
-        assertU(adoc(F.ID, "703", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Camus Herrera, Ana"));
-        assertU(adoc(F.ID, "704", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Prefix Herrera-Camus, Ana"));
+    public void testExactAuthorDoesNotExpandGeneratedTransliteration() throws Exception {
+        assertAuthorResults("=\"Wang, I\"", "1", "900");
+        assertAuthorResults("=\"wang, i\"", "1", "900");
+        assertAuthorResults("=\"Wang, I A\"", "1", "902");
+        assertAuthorResults("=\"Wång, I\"", "1", "903");
+        assertAuthorResults("=\"Foo, Bar\"", "1", "600");
+    }
+
+    public void testExactFirstAuthorNormalizesCase() throws Exception {
+        author_field = "first_author";
+        try {
+            assertAuthorResults("=\"Moss, Adam\"", "2", "23300", "23301");
+            assertAuthorResults("=\"moss, adam\"", "2", "23300", "23301");
+            assertAuthorResults("=\"Mōss, Adam\"", "1", "23303");
+            assertAuthorResults("=\"Moss, A\"", "1", "23304");
+            assertQ(req("defType", "aqp", "q",
+                            "pos(=first_author:\"Moss, Adam\", 1)"),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='23300']",
+                    "//doc/str[@name='id'][.='23301']");
+        } finally {
+            author_field = "author";
+        }
+    }
+    public void testExactAuthorPreservesPipeValues() throws Exception {
+        assertAuthorResults("=\"Foo, Bar\"", "1", "600");
+    }
+
+    public void testGroupedAuthorClausesCombineCompleteNamesAndModifiers() throws Exception {
         assertU(adoc(F.ID, "705", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi, Alberto"));
         assertU(adoc(F.ID, "706", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi,"));
-        assertU(adoc(F.ID, "707", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kao, P'ing-Tzu"));
-        assertU(adoc(F.ID, "708", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kao,"));
-        assertU(adoc(F.ID, "709", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Maestro, V"));
-        assertU(adoc(F.ID, "710", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Boyajian, T"));
+        assertU(adoc(F.ID, "9799", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kurtz, Michael"));
+        assertU(adoc(F.ID, "9801", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Accomazzi, Alberto",
+                F.AUTHOR, "Kurtz, Michael"));
+        assertU(adoc(F.ID, "9802", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Kurtz, Michael",
+                F.AUTHOR, "G,"));
+        assertU(adoc(F.ID, "9803", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Kurtz, Michael",
+                F.AUTHOR, "Eichhorn, John",
+                F.AUTHOR, "G,"));
+        assertU(adoc(F.ID, "9804", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kurtz, Michael"));
+        assertU(adoc(F.ID, "9831", F.BIBCODE, "xxxxxxxxxxxxx",
+                F.AUTHOR, "Kurtz, Michael",
+                F.AUTHOR, "Eichhorn, John"));
         assertU(commit());
 
-        // A multipart author query must retain the normalized surname and initial,
-        // but must not broaden to the surname-only record.
+        // The default author operator is AND: only a paper containing both
+        // complete author values is a positive match.  Separate one-author and
+        // surname-only records are negative controls.
+        // Compare the original unquoted syntax with quoted-group and repeated
+        // author-field forms; all must return the same exact document.
+        try {
+            assertQ(req("defType", "aqp", "fl", "id," + author_field,
+                            "rows", "100", "q", author_field + ":(accomazzi,a kurtz,m)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9801']");
+            assertAuthorResults("(\"accomazzi,a\" \"kurtz,m\")", "1", "9801");
+            assertAuthorResults("\"accomazzi,a\" AND " + author_field + ":\"kurtz,m\"", "1", "9801");
+            assertQ(req("defType", "aqp", "fl", "id", "q",
+                            "id:9802 AND author:(kurtz; -eichhorn, g)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9802']");
+            assertQ(req("defType", "aqp", "fl", "id", "q",
+                            "id:9803 AND author:(kurtz; -eichhorn, g)"),
+                    "//*[@numFound='0']");
+            assertQ(req("defType", "aqp", "fl", "id", "q",
+                            "id:9804 AND author:(kurtz; -eichhorn, g)"),
+                    "//*[@numFound='0']");
+            assertQ(req("defType", "aqp", "fl", "id", "q",
+                            "id:9831 AND author:(kurtz; -eichhorn, -g)"),
+                    "//*[@numFound='0']");
+        } finally {
+            assertU(delI("9799"));
+            assertU(delI("9801"));
+            assertU(delI("9802"));
+            assertU(delI("9803"));
+            assertU(delI("9804"));
+            assertU(delI("9831"));
+            assertU(commit());
+        }
+    }
+
+    public void testCuratedAuthorSpellingVariant() throws Exception {
+        assertU(adoc(F.ID, "700", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Krivodubski, V"));
+        assertU(adoc(F.ID, "701", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Krivodubski,"));
+        assertU(commit());
         assertAuthorResults("\"krivodubski, v\"", "1", "700");
         assertAuthorResults("\"krivodubskij, v\"", "1", "700");
+    }
 
+    public void testAuthorWildcardsAndFirstPosition() throws Exception {
+        assertU(adoc(F.ID, "702", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Herrera-Camus, Ana"));
+        assertU(adoc(F.ID, "703", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Camus Herrera, Ana"));
+        assertU(
+                adoc(
+                        F.ID,
+                        "704",
+                        F.BIBCODE,
+                        "xxxxxxxxxxxxx",
+                        F.AUTHOR,
+                        "Prefix Herrera-Camus, Ana"));
+        assertU(adoc(F.ID, "705", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi, Alberto"));
+        assertU(adoc(F.ID, "706", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi,"));
+        assertU(commit());
         // Wildcards and a leading-position query must operate on the indexed
         // author tokens, not on the spelling of the source string.
         assertAuthorResults("\"van dok*, h\"", "1", "222");
@@ -362,7 +477,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("acco*", "2", "705", "706");
         assertAuthorResults("Adamč*", "11",
                 "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
+    }
 
+    public void testTransliteratedAndMultivaluedAuthors() throws Exception {
         // A semicolon-separated synonym and the multi-valued author fixture.
         assertAuthorResults("\"wyrzykowskij, l\"", "1", "601");
         assertAuthorResults("\"other, name\"", "1", "600");
@@ -371,28 +488,67 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"foo, * other, *\"", "0");
         assertAuthorResults("\"foo, *\"", "1", "600");
         assertAuthorResults("\"other, *\"", "1", "600");
+    }
 
+    public void testAbsentMultipartAuthorsMatchNothing() throws Exception {
         // Long multi-part names must not produce a false positive.
         assertAuthorResults("\"van der Wiel, M. H. D.\"", "0");
         assertAuthorResults("\"van der Wiel, M. Hillary D.\"", "0");
+    }
 
+    public void testHyphenatedMononymSpellings() throws Exception {
         // Gopal-Krishna is indexed in three first-name forms; all input forms
         // must resolve to the same three records.
         assertAuthorResults("Gopal-Krishna", "3", "300", "301", "302");
         assertAuthorResults("\"Gopal Krishna,\"", "3", "300", "301", "302");
         assertAuthorResults("\"Gopal Krishna\"", "3", "300", "301", "302");
+    }
 
+    public void testEscapedAuthorsMatchInEitherNameOrder() throws Exception {
+        assertU(adoc(F.ID, "709", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Maestro, V"));
+        assertU(adoc(F.ID, "710", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Boyajian, T"));
+        assertU(commit());
         assertAuthorResults("Maestro\\,\\ V", "1", "709");
         assertAuthorResults("V\\ Maestro", "1", "709");
         assertAuthorResults("Boyajian\\,\\ T", "1", "710");
         assertAuthorResults("T\\ Boyajian", "1", "710");
+    }
+
+    public void testHyphenatedFirstAuthorPositionalSyntax() throws Exception {
+        // Exercise the historical bare unfielded leading-position syntax itself;
+        // the quoted whole-query form is the documented workaround/control.
+        assertQ(req("defType", "aqp", "fl", "id,author", "rows", "100",
+                        "q", "^Christensen-Dalsgaard, J"),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='310']",
+                "//doc/str[@name='id'][.='311']",
+                "//doc/str[@name='id'][.='312']",
+                "not(//doc/str[@name='id'][.='313'])");
+        assertQ(req("defType", "aqp", "fl", "id,author", "rows", "100",
+                        "q", "\"^Christensen-Dalsgaard, J\""),
+                "//*[@numFound='3']",
+                "//doc/str[@name='id'][.='310']",
+                "//doc/str[@name='id'][.='311']",
+                "//doc/str[@name='id'][.='312']",
+                "not(//doc/str[@name='id'][.='313'])");
+        assertAuthorResults("\"Christensen-Dalsgaard, J\"", "3", "310", "311", "312");
+        assertAuthorResults("\"^Christensen-Dalsgaard, J\"", "3", "310", "311", "312");
+        assertAuthorResults("\"Christensen Dalsgaard, J\"", "3", "310", "311", "312");
         assertAuthorResults("first", "0");
         assertAuthorResults("goodman", "0");
+    }
 
-        // The parser removes the trailing xxx component while retaining the
-        // indexed Accomazzi record.
+    public void testTrailingAuthorNameComponentIsRemoved() throws Exception {
+        assertU(adoc(F.ID, "705", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi, Alberto"));
+        assertU(adoc(F.ID, "706", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi,"));
+        assertU(commit());
         assertAuthorResults("\"accomazzi, alberto, xxx.\"", "1", "705");
+    }
 
+    public void testAuthorApostrophesAndPunctuation() throws Exception {
+        assertU(adoc(F.ID, "707", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kao, P'ing-Tzu"));
+        assertU(adoc(F.ID, "708", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kao,"));
+        assertU(commit());
         // Apostrophe and punctuation normalization must not invent authors.
         assertAuthorResults("\"o' sullivan\"", "0");
         assertAuthorResults("\"o'sullivan\"", "0");
@@ -404,7 +560,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"P'ING-TZU KAO\"", "1", "707");
         assertAuthorResults("\"Kao, P'ing-Tzu\"", "1", "707");
         assertAuthorResults("\"purpose of this review is to bridge the gap between\"", "0");
+    }
 
+    public void testFirstAuthorUsesItsOwnIndexedField() throws Exception {
         // first_author is a separately indexed author field.  Keep the expected
         // match for fixture 230; a zero here indicates that the fixture's
         // first_author value was not indexed, not a valid zero-result contract.
@@ -415,7 +573,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         author_field = "author";
         assertAuthorResults("\"Boser, S\"", "2", "231", "232");
         assertAuthorResults("\"Böser, S\"", "2", "231", "232");
+    }
 
+    public void testHyphenatedCompoundSurnameAndGivenName() throws Exception {
         assertAuthorResults("\"Gonzalez-Alfonso, E\"", "4", "500", "502", "503", "505");
         assertAuthorResults("\"Gonzalez Alfonso, E\"", "4", "500", "502", "503", "505");
 
@@ -423,21 +583,26 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                 "400", "401", "402", "403", "404", "405", "406", "407", "408", "409");
         assertAuthorResults("\"Moon, D. -S.\"", "10",
                 "400", "401", "402", "403", "404", "405", "406", "407", "408", "409");
+    }
 
-
+    public void testSurnameParticleAndInitials() throws Exception {
         assertAuthorResults("\"van Dokkum\"", "6", "220", "221", "222", "223", "224", "225");
         assertAuthorResults("\"van Dokkum,\"", "6", "220", "221", "222", "223", "224", "225");
         assertAuthorResults("\"van Dokkum, H\"", "3", "222", "223", "224");
         assertAuthorResults("\"van Dokkum, H.\"", "3", "222", "223", "224");
         assertAuthorResults("\"van Dokkum, Romulus\"", "1", "225");
+    }
 
+    public void testSurnameRecallNarrowsWithGivenName() throws Exception {
         assertAuthorResults("Pinilla-Alonso", "6", "210", "211", "212", "213", "214", "215");
         assertAuthorResults("\"Pinilla Alonso\"", "6", "210", "211", "212", "213", "214", "215");
         assertAuthorResults("\"Pinilla Alonso,\"", "6", "210", "211", "212", "213", "214", "215");
         assertAuthorResults("\"Pinilla-Alonso, B\"", "3", "212", "213", "214");
         assertAuthorResults("\"Pinilla Alonso, B.\"", "3", "212", "213", "214");
         assertAuthorResults("\"Pinilla-Alonso, Brava\"", "2", "212", "213");
+    }
 
+    public void testHyphenatedInitialsAndWildcardBoundaries() throws Exception {
         // The wildcard must not match the longer Harwin-Costa author.
         assertAuthorResults("\"Lee, H-C\"", "4", "200", "201", "202", "203");
         assertAuthorResults("\"Lee, H C\"", "4", "200", "201", "202", "203");
@@ -447,7 +612,50 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"Lee, H*\"", "4", "200", "201", "202", "203");
     }
 
-    public void testAuthorParsingMainLogic() throws Exception {
+    /**
+     * Natural-order author phrases must not be broadened to surname-only
+     * wildcards, and long collaboration names must remain searchable.
+     */
+    public void testNaturalOrderAuthorPhraseRetainsAllTerms() throws Exception {
+        assertU(adoc(F.ID, "19400", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Gaia Collaboration"));
+        assertU(adoc(F.ID, "19401", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Collaboration, Other"));
+        assertU(adoc(F.ID, "19402", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Anna Kelbert"));
+        assertU(adoc(F.ID, "19403", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Kelbert, Mark"));
+        assertU(adoc(F.ID, "19404", F.BIBCODE, "2023Natur.614..649J", F.AUTHOR,
+                "JWST Transiting Exoplanet Community Early Release Science Team"));
+        assertU(adoc(F.ID, "19405", F.BIBCODE, "2023Natur.614..649K", F.AUTHOR,
+                "JWST Transiting Exoplanet Community Early Release Science Team Collaboration"));
+        assertU(adoc(F.ID, "19406", F.BIBCODE, "2023Natur.614..649M", F.AUTHOR, "Collaboration, JWST"));
+        assertU(adoc(F.ID, "19407", F.BIBCODE, "2023Natur.614..649N", F.AUTHOR,
+                "Team, JWST Transiting Exoplanet Community Early Release"));
+        assertU(adoc(F.ID, "19408", F.BIBCODE, "2023Natur.614..649P", F.AUTHOR,
+                "Team, JWST Transiting Exoplanet Community Early"));
+        assertU(commit());
+
+        assertAuthorResults("\"Gaia Collaboration\"", "1", "19400");
+        assertAuthorResults("\"Anna Kelbert\"", "1", "19402");
+        assertAuthorResults("\"JWST Transiting Exoplanet Community Early Release Science Team\"", "1", "19404");
+        assertAuthorResults("\"JWST Transiting Exoplanet Community Early Release Science Team Collaboration\"", "1", "19405");
+        assertQ(req("defType", "aqp", "q", "author:\"JWST Transiting Exoplanet Community Early Release Science Team*\"",
+                        "fl", "id", "rows", "100"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='19404']",
+                "//doc/str[@name='id'][.='19405']",
+                "not(//doc/str[@name='id'][.='19401'])",
+                "not(//doc/str[@name='id'][.='19406'])");
+        assertQ(req("defType", "aqp", "qf", "author^2",
+                        "q", "\"Team, JWST Transiting Exoplanet Community Early Release\"",
+                        "fl", "id", "rows", "100"),
+                "//*[@numFound='0']");
+        assertQ(req("defType", "aqp", "qf", "author^2 title",
+                        "q", "\"Team,  JWST Transiting Exoplanet Community Early\"",
+                        "fl", "id", "rows", "100"),
+                "//*[@numFound='2']",
+                "//doc/str[@name='id'][.='19407']",
+                "//doc/str[@name='id'][.='19408']");
+    }
+
+    public void testSurnameOnlyTransliteration() throws Exception {
         /**
          * For ADS there are these rules:
          *   What gets indexed: Normalized author name (always lowercase!)
@@ -620,9 +828,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         // (assuming: ah, they didn't know the first name, let's help 'em...)
         assertAuthorResults("\"adamšuk,\"", "2",
                 "2", "61");
+    }
 
-
-
+    public void testFirstInitialExpandsCuratedAuthorSynonyms() throws Exception {
         /**
          * <surname>, <1>
          *
@@ -712,8 +920,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                 "2", "3", "4", "5", "6", "7", "8",
                 "21", "22", "23", "24", "25", "26", "27",
                 "61", "62", "63", "64", "65", "66", "67");
+    }
 
-
+    public void testFirstNameAndInitialCombinations() throws Exception {
         /**
          * <surname>, <1name>
          *
@@ -776,8 +985,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamguk, molja k\"", "6",
                 "61", "63", "64", "65", "66", "67");
+    }
 
-
+    public void testTwoFullGivenNamesGenerateInitialVariations() throws Exception {
         /**
          * <surname>, <1name> <2name>
          *
@@ -819,7 +1029,6 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"adamguk, molja karel\"", "6",
                 "61", "63", "64", "65", "66", "67");
 
-
         /*
          * TODO:
          *
@@ -828,10 +1037,12 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
          * transformed into "adam(c|ch)uk, m"
          */
 
-        //TODO: show that the translation works properly when the synonym is in the synonym list
+        // TODO: show that the translation works properly when the synonym is in the synonym list
         // ie "adamčuk, m k;adamšuk, m k"
 
+    }
 
+    public void testLeadingInitialAndMiddleNameWithMissingSynonyms() throws Exception {
         /**
          * <surname>, <1> <2name>
          *
@@ -899,8 +1110,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamguk, m k\"", "7",
                 "61", "62", "63", "64", "65", "66", "67");
+    }
 
-
+    public void testOmittingFirstNameRetainsTransliterationOnly() throws Exception {
         /**
          * <surname>, <2>
          *
@@ -949,8 +1161,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamguk, karel\"", "3",
                 "68", "69", "70");
+    }
 
-
+    public void testReversedGivenNamesRetainTransliterationOnly() throws Exception {
         /**
          * <surname>, <2name> <1>
          *
@@ -1046,7 +1259,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamguk, k molja\"", "3",
                 "68", "69", "70");
+    }
 
+    public void testFirstGivenNamePrefixAndSynonymExpansion() throws Exception {
         /**
          * <surname>, <1*>
          * <surname>, <1n*>
@@ -1082,8 +1297,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamguk, mo*\"", "3",
                 "63", "64", "66");
+    }
 
-
+    public void testMiddleNamePrefixWithOmittedFirstName() throws Exception {
         /**
          * <surname>, <2*>
          * <surname>, <2n*>
@@ -1108,8 +1324,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"adamczuk, ka*\"", "0");
         assertAuthorResults("\"adamšuk, ka*\"", "0");
         assertAuthorResults("\"adamguk, ka*\"", "2", "68", "69");
+    }
 
-
+    public void testSurnameAndInitialFindCuratedFullNameSynonyms() throws Exception {
         /**
          *
          * The special case of synonym expansion called "semantic upgrade"
@@ -1136,8 +1353,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                 "110", "111", "112", "113", "115", "117");
         assertAuthorResults("\"forman, christine\"", "6",
                 "110", "111", "112", "113", "115", "117");
+    }
 
-
+    public void testNicknamesAndTransliteratedSurnameRecall() throws Exception {
         // Nickname and transliteration synonyms must preserve consumer-visible
         // recall across the indexed Müller/Mueller fixtures.
         assertAuthorResults("\"Muller, William\"", "3", "100", "101", "102");
@@ -1147,7 +1365,9 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("\"Müller, W\"", "3", "100", "101", "102");
         assertAuthorResults("\"Muller, Z\"", "0");
         assertAuthorResults("Bill", "0");
+    }
 
+    public void testAuthorSynonymDoesNotConsumeDefaultFieldClause() throws Exception {
         // A default-field term must remain a required clause, rather than
         // disappearing into the fielded author expression.
         assertQ(req("q", "author:\"Muller, William\" William", "df", "all"),
@@ -1191,14 +1411,45 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         for (int i = 0; i < recids.length; i++) {
             checks[i + 1] = "//doc/str[@name='id'][.='" + recids[i] + "']";
         }
+        String fieldQuery = query.startsWith("=")
+                ? "=" + author_field + ":" + query.substring(1)
+                : author_field + ":" + query;
         assertQ(req("defType", "aqp", "fl", "id," + author_field, "rows", "100",
-                        "q", author_field + ":" + query),
+                        "q", fieldQuery),
                 checks);
     }
 
     // Uniquely for Junit 3
     public static junit.framework.Test suite() {
         return new junit.framework.JUnit4TestAdapter(TestAdsabsTypeAuthorParsing.class);
+    }
+
+    public void testSingleSurnameWildcard() throws Exception {
+        assertU(adoc(F.ID, "9811", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Asteron, A"));
+        assertU(adoc(F.ID, "9812", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Bsteron, B"));
+        assertU(adoc(F.ID, "9813", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi, Alberto"));
+        assertU(adoc(F.ID, "9814", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Planck, Max"));
+        assertU(commit());
+
+        try {
+            assertQ(req("q", "author:a*", "fq", "id:(9811 OR 9812)"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9811']",
+                    "not(//doc/str[@name='id'][.='9812'])"
+            );
+            assertQ(req("q", "author:\"acco*\"", "fq", "id:9813"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9813']");
+            assertQ(req("q", "author:\"Planck*\"", "fq", "id:9814"),
+                    "//*[@numFound='1']",
+                    "//doc/str[@name='id'][.='9814']");
+        } finally {
+            assertU(delI("9811"));
+            assertU(delI("9812"));
+            assertU(delI("9813"));
+            assertU(delI("9814"));
+            assertU(commit());
+        }
     }
 
 
