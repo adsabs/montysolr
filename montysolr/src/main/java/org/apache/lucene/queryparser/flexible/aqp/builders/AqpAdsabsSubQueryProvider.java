@@ -336,7 +336,7 @@ public class AqpAdsabsSubQueryProvider implements
                     wrapConstant = true;
                 }
                 Set<String> virtualFields = getVirtualFields(fp);
-                query = buildPositionQuery(fp, converter, query, start, end, virtualFields);
+                query = buildPositionQuery(fp, converter, query, start, end, virtualFields, configHandler);
 
                 if (wrapConstant)
                     query = new ConstantScoreQuery(query);
@@ -346,21 +346,22 @@ public class AqpAdsabsSubQueryProvider implements
             }
 
             private Query buildPositionQuery(FunctionQParser fp, SpanConverter converter, Query query,
-                                             int start, int end, Set<String> virtualFields)
+                                             int start, int end, Set<String> virtualFields,
+                                             QueryConfigHandler configHandler)
                     throws SyntaxError {
                 if (virtualFields.isEmpty()) {
                     String queryField = getField(query);
                     return createPositionQuery(fp, converter, query, queryField, start, end,
-                            getPositionIncrementGap(fp, queryField));
+                            getPositionIncrementGap(fp, queryField), configHandler);
                 }
                 if (query instanceof BoostQuery) {
                     return new BoostQuery(buildPositionQuery(fp, converter,
-                            ((BoostQuery) query).getQuery(), start, end, virtualFields),
+                            ((BoostQuery) query).getQuery(), start, end, virtualFields, configHandler),
                             ((BoostQuery) query).getBoost());
                 }
                 if (query instanceof ConstantScoreQuery) {
                     return new ConstantScoreQuery(buildPositionQuery(fp, converter,
-                            ((ConstantScoreQuery) query).getQuery(), start, end, virtualFields));
+                            ((ConstantScoreQuery) query).getQuery(), start, end, virtualFields, configHandler));
                 }
 
                 Set<String> queryFields = getFields(query);
@@ -374,7 +375,8 @@ public class AqpAdsabsSubQueryProvider implements
                     BooleanQuery.Builder builder = new BooleanQuery.Builder();
                     builder.setMinimumNumberShouldMatch(original.getMinimumNumberShouldMatch());
                     for (BooleanClause clause : original.clauses()) {
-                        builder.add(buildPositionQuery(fp, converter, clause.getQuery(), start, end, virtualFields),
+                        builder.add(buildPositionQuery(fp, converter, clause.getQuery(), start, end, virtualFields,
+                                configHandler),
                                 clause.getOccur());
                     }
                     return builder.build();
@@ -388,7 +390,8 @@ public class AqpAdsabsSubQueryProvider implements
                     }
                     List<Query> disjuncts = new ArrayList<>();
                     for (Query disjunct : ((DisjunctionMaxQuery) query).getDisjuncts()) {
-                        disjuncts.add(buildPositionQuery(fp, converter, disjunct, start, end, virtualFields));
+                        disjuncts.add(buildPositionQuery(fp, converter, disjunct, start, end, virtualFields,
+                                configHandler));
                     }
                     return new DisjunctionMaxQuery(disjuncts,
                             ((DisjunctionMaxQuery) query).getTieBreakerMultiplier());
@@ -592,7 +595,8 @@ public class AqpAdsabsSubQueryProvider implements
 
 
             private Query createPositionQuery(FunctionQParser fp, SpanConverter converter, Query query, String queryField,
-                                              int start, int end, int positionIncrementGap)
+                                              int start, int end, int positionIncrementGap,
+                                              QueryConfigHandler configHandler)
                     throws SyntaxError {
                 boolean positionalConjunction = query instanceof BooleanQuery
                         && ((BooleanQuery) query).clauses().size() > 1
