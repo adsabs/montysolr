@@ -99,10 +99,9 @@ public class TestCitationGraphStorage extends LuceneTestCase {
             docValues.addReference(3, target);
         }
 
-        for (var rows : new java.util.List<?>[] {legacy.references, docValues.references}) {
-            String diagnostic = rows.subList(3, 4).toString();
-            assertTrue(diagnostic, diagnostic.startsWith("[[15, 7"));
-        }
+        assertArrayEquals(new int[] {15, 7}, legacy.getReferences(3));
+        String diagnostic = docValues.references.subList(3, 4).toString();
+        assertTrue(diagnostic, diagnostic.startsWith("[[15, 7"));
     }
 
     public void testGraphReadersCanModifyReturnedArraysWithoutChangingStoredEdges() {
@@ -130,6 +129,25 @@ public class TestCitationGraphStorage extends LuceneTestCase {
             assertFalse(iterator.hasNext());
             expectThrows(NoSuchElementException.class, iterator::next);
         }
+    }
+
+    public void testSparseRowsKeepTheirDocumentOrdinals() {
+        var graph = new CitationLRUCache<String, Integer>();
+        graph.initializeCitationCache(8);
+        graph.insertCitation(5, 2);
+        graph.insertCitation(5, 0);
+        graph.insertCitation(7, 2);
+
+        var rows = graph.getCitationGraph();
+        for (int doc = 0; doc < 8; doc++) {
+            int[] expected = switch (doc) {
+                case 5 -> new int[] {2, 0};
+                case 7 -> new int[] {2};
+                default -> new int[0];
+            };
+            assertArrayEquals(expected, rows.next()[1]);
+        }
+        assertFalse(rows.hasNext());
     }
 
     private static Graph[] graphs() {

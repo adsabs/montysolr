@@ -17,6 +17,8 @@
 
 package org.apache.solr.search;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.apache.commons.lang3.NotImplementedException;
 import org.apache.lucene.index.*;
 import org.apache.lucene.util.Bits;
@@ -230,11 +232,13 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     }
 
     public void insertCitation(int sourceDocid, int targetDocid) {
-        ((CitationLRUCache<K, V>.RelationshipLinkedHashMap<K, V>) relationships).addCitation(sourceDocid, targetDocid);
+        var graph = (RelationshipLinkedHashMap<K, V>) relationships;
+        graph.addEdge(graph.citations, sourceDocid, targetDocid);
     }
 
     public void insertReference(int sourceDocid, int targetDocid) {
-        ((CitationLRUCache<K, V>.RelationshipLinkedHashMap<K, V>) relationships).addReference(sourceDocid, targetDocid);
+        var graph = (RelationshipLinkedHashMap<K, V>) relationships;
+        graph.addEdge(graph.references, sourceDocid, targetDocid);
     }
 
     public int[] getCitations(K key) {
@@ -878,56 +882,6 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
     }
 
-    /**
-     * Efficient resizable auto-expanding list holding <code>int</code> elements;
-     * implemented with arrays.
-     */
-    private static final class ArrayIntList {
-
-        private int[] elements;
-        private int size = 0;
-
-        public ArrayIntList(int initialCapacity) {
-            elements = new int[initialCapacity];
-        }
-
-        public void add(int elem) {
-            if (size == elements.length)
-                ensureCapacity(CitationEdgeCapacity.next(size, elements.length));
-            elements[size++] = elem;
-        }
-
-        public int[] getElements() {
-            int[] out = new int[size];
-            System.arraycopy(elements, 0, out, 0, size);
-            return out;
-        }
-
-        public int get(int index) {
-            if (index >= size)
-                throwIndex(index);
-            return elements[index];
-        }
-
-        public int size() {
-            return size;
-        }
-
-        private void ensureCapacity(int newCapacity) {
-            int[] newElements = new int[newCapacity];
-            System.arraycopy(elements, 0, newElements, 0, size);
-            elements = newElements;
-        }
-
-        private void throwIndex(int index) {
-            throw new IndexOutOfBoundsException("index: " + index + ", size: " + size);
-        }
-
-        public String toString() {
-            return Arrays.toString(elements);
-        }
-    }
-
     /*
      * The main datastructure holding information about the lucene documents.
      *
@@ -943,15 +897,14 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     public class RelationshipLinkedHashMap<K, V> extends LinkedHashMap<K, V> {
         private static final long serialVersionUID = -356203002886265188L;
         int slimit;
-        List<ArrayIntList> references;
-        List<ArrayIntList> citations;
+        private Int2ObjectOpenHashMap<IntArrayList> references = new Int2ObjectOpenHashMap<>();
+        private Int2ObjectOpenHashMap<IntArrayList> citations = new Int2ObjectOpenHashMap<>();
+        private int documentCount;
 
         public RelationshipLinkedHashMap(int initialSize, float ratio, boolean accessOrder, int limit,
                                          Float sizeInPercent) {
             super(initialSize, ratio, accessOrder);
             slimit = limit;
-            references = new ArrayList<ArrayIntList>(0); // just to prevent NPE - normally, is
-            citations = new ArrayList<ArrayIntList>(0); // initialized in initializeCitationCache
         }
 
         @SuppressWarnings("rawtypes")
@@ -969,18 +922,11 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         @Override
         public void clear() {
             super.clear();
-            references.clear();
-            citations.clear();
+            initializeCitationCache(0);
         }
 
         public int[] getReferences(int docid) {
-            if (docid < references.size() && references.get(docid) != null) {
-                ArrayIntList c = references.get(docid);
-                if (c != null)
-                    return c.getElements();
-            }
-
-            return new int[0];
+            return copyEdges(references.get(docid));
         }
 
         public Iterator<int[][]> getRelationshipsIterator() {
@@ -988,30 +934,21 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
 
         public int relationshipsDataSize() {
-            return citations.size();
+            return documentCount;
         }
 
         public int[] getCitations(int docid) {
-            if (docid < citations.size() && citations.get(docid) != null) {
-                ArrayIntList c = citations.get(docid);
-                if (c != null)
-                    return c.getElements();
-            }
+            return copyEdges(citations.get(docid));
+        }
 
-            return new int[0];
+        private static int[] copyEdges(IntArrayList edges) {
+            return edges == null ? new int[0] : edges.toIntArray();
         }
 
         public void initializeCitationCache(int maxDocSize) {
-            references = new ArrayList<ArrayIntList>(maxDocSize);
-            citations = new ArrayList<ArrayIntList>(maxDocSize);
-
-            // i was hoping thi sis not necessary, but set(index, value)
-            // throws errors otherwise
-            for (int i = 0; i < maxDocSize; i++) {
-                references.add(null);
-                citations.add(null);
-            }
-
+            documentCount = maxDocSize;
+            references = new Int2ObjectOpenHashMap<>();
+            citations = new Int2ObjectOpenHashMap<>();
         }
 
         public void addReference(int sourceDocid, Object value) {
@@ -1024,7 +961,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
 
         public void addReference(int sourceDocid, Integer targetDocid) {
-            _add(references, sourceDocid, targetDocid);
+            addEdge(references, sourceDocid, targetDocid);
         }
 
         public void addCitation(int sourceDocid, Object value) {
@@ -1037,49 +974,35 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
 
         public void addCitation(int sourceDocid, Integer targetDocid) {
-            // System.out.println("addCitation(" + sourceDocid + "," + targetDocid+")");
-            _add(citations, sourceDocid, targetDocid);
+            addEdge(citations, sourceDocid, targetDocid);
         }
 
-        private void _add(List<ArrayIntList> target, int sourceDocid, int targetDocid) {
-
-            // System.out.println("_add(" + sourceDocid + "," + targetDocid+")");
-
-            if (target.get(sourceDocid) == null) {
-                ArrayIntList pointer = new ArrayIntList(1);
-                pointer.add(targetDocid);
-                target.set(sourceDocid, pointer);
-            } else {
-                target.get(sourceDocid).add(targetDocid);
-            }
+        private void addEdge(Int2ObjectOpenHashMap<IntArrayList> rows, int source, int target) {
+            Objects.checkIndex(source, documentCount);
+            rows.computeIfAbsent(source, ignored -> new IntArrayList(1)).add(target);
         }
 
         public void inferCitationsFromReferences() {
-            int i = -1;
-            for (ArrayIntList refs : references) {
-                i += 1;
-                if (refs == null) {
-                    continue;
-                }
-                for (int j = 0; j < refs.size(); j++) {
-                    if (refs.get(j) == -1)
-                        continue;
-                    addCitation(refs.get(j), i);
-                }
-            }
+            inferReverseEdges(references, citations);
         }
 
         public void inferReferencesFromCitations() {
-            int i = -1;
-            for (ArrayIntList refs : citations) {
-                i += 1;
-                if (refs == null) {
+            inferReverseEdges(citations, references);
+        }
+
+        private void inferReverseEdges(Int2ObjectOpenHashMap<IntArrayList> source,
+                                       Int2ObjectOpenHashMap<IntArrayList> reverse) {
+            // Walk source documents in order to preserve the graph's edge order.
+            for (int docId = 0; docId < documentCount; docId++) {
+                IntArrayList edges = source.get(docId);
+                if (edges == null) {
                     continue;
                 }
-                for (int j = 0; j < refs.size(); j++) {
-                    if (refs.get(j) == -1)
-                        continue;
-                    addReference(refs.get(j), i);
+                for (int i = 0; i < edges.size(); i++) {
+                    int target = edges.getInt(i);
+                    if (target != -1) {
+                        addEdge(reverse, target, docId);
+                    }
                 }
             }
         }
@@ -1088,23 +1011,15 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
             int cursor = 0; // index of next element to return
 
             public boolean hasNext() {
-                return cursor != citations.size();
+                return cursor < documentCount;
             }
 
             public int[][] next() {
-                int i = cursor;
-                if (i >= citations.size())
+                if (!hasNext()) {
                     throw new NoSuchElementException();
-                int[][] out = new int[2][];
-
-                ArrayIntList v1 = references.get(cursor);
-                ArrayIntList v2 = citations.get(cursor);
-
-                out[0] = v1 != null ? v1.getElements() : new int[0];
-                out[1] = v2 != null ? v2.getElements() : new int[0];
-
-                cursor = i + 1;
-                return out;
+                }
+                int docId = cursor++;
+                return new int[][] {getReferences(docId), getCitations(docId)};
             }
 
             public void remove() {
