@@ -58,7 +58,7 @@ public class AqpAdsabsQPOSITIONProcessor extends AqpQProcessorPost {
         AqpANTLRNode nameNode = quotedCaret
                 ? (AqpANTLRNode) node.getChildren().get(1) : firstChild;
         AqpANTLRNode subChild = nameNode;
-        String input = nameNode.getTokenInput();
+        String input = nameNode.getTokenInput().trim();
 
         AqpANTLRNode explicitFieldScope = findExplicitFieldScope(node);
         boolean explicitField = explicitFieldScope != null;
