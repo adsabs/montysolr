@@ -36,17 +36,9 @@ public class AqpAdsabsAnalyzerProcessor extends AqpAnalyzerQueryNodeProcessor {
     private int counter = 0;
 
     @Override
-    protected boolean isPositionIncrementsEnabled(QueryNode node) {
-        if (super.isPositionIncrementsEnabled(node)) {
-            return true;
-        }
-        if (!(node instanceof FieldQueryNode)) {
-            return false;
-        }
-        FieldQueryNode fieldNode = (FieldQueryNode) node;
-        return (node.getTag("aqp.exact") != null
-                && fieldNode.getFieldAsString().endsWith("_nosyn"))
-                || containsWhitespaceHyphen(fieldNode.getTextAsString());
+    protected boolean isPositionIncrementsEnabled(FieldQueryNode node) {
+        return super.isPositionIncrementsEnabled(node)
+                || containsWhitespaceHyphen(node.getTextAsString());
     }
 
     private static boolean containsWhitespaceHyphen(String value) {

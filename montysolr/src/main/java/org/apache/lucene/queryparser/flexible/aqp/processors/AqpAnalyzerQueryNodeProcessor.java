@@ -133,8 +133,9 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         return queryTree;
     }
 
-    protected boolean isPositionIncrementsEnabled(QueryNode node) {
-        return positionIncrementsEnabled;
+    protected boolean isPositionIncrementsEnabled(FieldQueryNode node) {
+        String field = node.getFieldAsString();
+        return positionIncrementsEnabled || (field != null && field.endsWith("_nosyn"));
     }
 
 
@@ -147,11 +148,12 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
                 && !(node instanceof RegexpQueryNode)
                 && !(node.getParent() instanceof RangeQueryNode)) {
 
-            boolean preservePositionIncrements = isPositionIncrementsEnabled(node);
-            FieldQueryNode fieldNode = ((FieldQueryNode) node);
+            FieldQueryNode fieldNode = (FieldQueryNode) node;
+            boolean preservePositionIncrements = isPositionIncrementsEnabled(fieldNode);
             int queryStart = Math.max(fieldNode.getBegin(), 0); // could be -1
             String text = fieldNode.getTextAsString();
             String field = fieldNode.getFieldAsString();
+            boolean exactGraphPath = !this.positionIncrementsEnabled && field != null && field.endsWith("_nosyn");
 
             TokenStream source = null;
             CachingTokenFilter buffer = null;
@@ -380,7 +382,7 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
                         }
 
                         appendOmittedSourceNodes(mpq, node, field, text, queryStart);
-                        if (preservePositionIncrements && field != null && field.endsWith("_nosyn"))
+                        if (exactGraphPath)
                             mpq.setTag(AqpPostAnalysisProcessor.EXACT_GRAPH_PATH, true);
                         return mpq;
 
@@ -451,7 +453,7 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
 
                     }
                     appendOmittedSourceNodes(pq, node, field, text, queryStart);
-                    if (preservePositionIncrements && field != null && field.endsWith("_nosyn"))
+                    if (exactGraphPath)
                         pq.setTag(AqpPostAnalysisProcessor.EXACT_GRAPH_PATH, true);
 
                     return pq;
