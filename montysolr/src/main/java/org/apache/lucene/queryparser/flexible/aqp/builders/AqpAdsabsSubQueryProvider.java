@@ -194,6 +194,21 @@ public class AqpAdsabsSubQueryProvider implements
         requestContext.put(TOPN_OWNED_SCORING, created);
         return created;
     }
+    @SuppressWarnings("unchecked")
+    private static Query scoreSecondOrderResultsWhenTopNIsOwned(
+            Query query, Query innerQuery, SolrQueryRequest req) {
+        Object modifier = req.getContext().get(TOPN_SCORE_MODIFIER);
+        Object owned = req.getContext().get(TOPN_OWNED_SCORING);
+        if (modifier == null || !(owned instanceof Set<?> ownedQueries)
+                || !fullyOwnedScoring(innerQuery, (Set<Query>) ownedQueries)) {
+            return query;
+        }
+
+        Query scored = AqpScoringQueryNodeBuilder.wrapQuery(
+                query, "cite_read_boost", Float.parseFloat(modifier.toString()));
+        ((Set<Query>) ownedQueries).add(scored);
+        return scored;
+    }
 
     /**
      * MoreLikeThisQuery normally puts all input in one field and caps analyzed
@@ -1095,8 +1110,10 @@ public class AqpAdsabsSubQueryProvider implements
                 SolrCacheWrapper<CitationCache<Object, Integer>> citationsWrapper = new SolrCacheWrapper.CitationsCache(
                         (CitationCache<Object, Integer>) fp.getReq().getSearcher().getCache("citations-cache"));
 
-                return new SecondOrderQuery(innerQuery,
+                Query citationsQuery = new SecondOrderQuery(innerQuery,
                         new SecondOrderCollectorCitedBy(citationsWrapper), false);
+                return scoreSecondOrderResultsWhenTopNIsOwned(
+                        citationsQuery, innerQuery, fp.getReq());
             }
         });
 
