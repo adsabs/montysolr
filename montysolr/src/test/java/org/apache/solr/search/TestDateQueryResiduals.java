@@ -188,11 +188,13 @@ public class TestDateQueryResiduals extends MontySolrQueryTestCase {
         String fixtureIds =
                 "{!terms f=id}98101,98102,98103,98104,98105,98106,98107,98108,98109,98110";
 
-        assertQ(
-                req("defType", "aqp", "q", "pubdate:2000-02-29", "fl", "id", "fq", fixtureIds),
-                "//*[@numFound='3']",
-                "//doc/str[@name='id'][.='98104']",
-                "//doc/str[@name='id'][.='98105']",
-                "//doc/str[@name='id'][.='98106']");
+        // A known day uses the 30-minute lower bound, even when the year contains "00".
+        for (String query : new String[]{"pubdate:2000-02-29", "pubdate:2000-2-29"}) {
+            assertQ(
+                    req("defType", "aqp", "q", query, "fl", "id", "fq", fixtureIds),
+                    "//*[@numFound='2']",
+                    "//doc/str[@name='id'][.='98105']",
+                    "//doc/str[@name='id'][.='98106']");
+        }
     }
 }
