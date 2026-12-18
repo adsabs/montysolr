@@ -21,7 +21,6 @@ import org.apache.commons.lang3.NotImplementedException;
 import org.apache.lucene.index.*;
 import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.BytesRef;
-import org.apache.lucene.util.FixedBitSet;
 import org.apache.solr.common.SolrException;
 import org.apache.solr.common.SolrException.ErrorCode;
 import org.apache.solr.common.util.NamedList;
@@ -99,6 +98,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     private List<Object> sourceLeafReaderKeys = Collections.emptyList();
     private boolean hasUnresolvedRelationships;
     private boolean loadedFromDisk;
+    private boolean incrementalReuseSafe;
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public Object init(Map args, Object persistence, CacheRegenerator regenerator) {
@@ -355,6 +355,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     public void warm(SolrIndexSearcher searcher, SolrCache<K, V> old) {
 
         long warmingStartTime = System.nanoTime();
+        incrementalReuseSafe = false;
         if (isAutowarmingOn()) {
             isWarming = true;
 
@@ -409,6 +410,10 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     private void rememberSourceReader(SolrIndexSearcher searcher) {
         sourceReaderHashCode = searcher.hashCode();
         sourceMaxDoc = searcher.maxDoc();
+        if (!incrementalReuseSafe) {
+            sourceLeafReaderKeys = Collections.emptyList();
+            return;
+        }
         List<LeafReaderContext> leaves = searcher.getIndexReader().leaves();
         List<Object> keys = new ArrayList<>(leaves.size());
         for (LeafReaderContext leaf : leaves) {
@@ -504,11 +509,20 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
             }
         }
 
+        incrementalReuseSafe = !hasUnresolvedRelationships;
     }
 
     private void warmIncrementally(SolrIndexSearcher searcher, SolrCache<K, V> old) throws IOException {
+        if (regenerator == null) {
+            return;
+        }
+        incrementalReuseSafe = false;
         if (!canReuseIncrementally(searcher, old)) {
-            warmRebuildEverything(searcher, old);
+            if (old instanceof CitationLRUCache) {
+                warmLegacyIncrementally(searcher, (CitationLRUCache<K, V>) old);
+            } else {
+                warmRebuildEverything(searcher, old);
+            }
             return;
         }
 
@@ -548,6 +562,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
 
         if (this.referenceFields.length == 0 && this.citationFields.length == 0) {
+            incrementalReuseSafe = true;
             return;
         }
 
@@ -595,6 +610,63 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
                         }
                     });
         }
+        incrementalReuseSafe = !hasUnresolvedRelationships;
+    }
+
+    private void warmLegacyIncrementally(
+            SolrIndexSearcher searcher, CitationLRUCache<K, V> other) throws IOException {
+        List<String> fields = getFields(searcher, this.identifierFields);
+        Bits liveDocs = searcher.getSlowAtomicReader().getLiveDocs();
+        if (liveDocs == null) {
+            unInvertedTheDamnThing(searcher, fields, new KVSetter() {
+                @Override
+                @SuppressWarnings("unchecked")
+                public void set(int docbase, int docid, Object value) {
+                    put((K) value, (V) (Integer) (docbase + docid));
+                }
+            });
+        } else {
+            for (V value : other.relationships.values()) {
+                int docId = (Integer) value;
+                if (docId <= liveDocs.length() && !liveDocs.get(docId)) {
+                    // Preserve legacy deletion handling; selected aliases are regenerated below.
+                }
+            }
+        }
+
+        if (isAutowarmingOn()) {
+            Object[] keys;
+            Object[] values;
+            synchronized (other.relationships) {
+                int count = autowarm.getWarmCount(other.relationships.size());
+                keys = new Object[count];
+                values = new Object[count];
+                Iterator<Map.Entry<K, V>> entries = other.relationships.entrySet().iterator();
+                int skip = other.relationships.size() - count;
+                for (int i = 0; i < skip; i++) {
+                    entries.next();
+                }
+                for (int i = 0; i < count; i++) {
+                    Map.Entry<K, V> entry = entries.next();
+                    keys[i] = entry.getKey();
+                    values[i] = entry.getValue();
+                }
+            }
+
+            for (int i = 0; i < keys.length; i++) {
+                try {
+                    boolean continueWarming =
+                            regenerator.regenerateItem(
+                                    searcher, this, other, (K) keys[i], (V) values[i]);
+                    if (!continueWarming) {
+                        break;
+                    }
+                } catch (Throwable e) {
+                    SolrException.log(
+                            log, "Error during auto-warming of key:" + keys[i], e);
+                }
+            }
+        }
     }
 
     private boolean canReuseIncrementally(SolrIndexSearcher searcher, SolrCache<K, V> old) {
@@ -602,8 +674,9 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
             return false;
         }
         CitationLRUCache<?, ?> other = (CitationLRUCache<?, ?>) old;
-        if (other.loadedFromDisk || other.hasUnresolvedRelationships || other.sourceLeafReaderKeys.isEmpty()
-                || other.sourceMaxDoc > searcher.maxDoc()) {
+        if (!other.incrementalReuseSafe || other.loadedFromDisk || other.hasUnresolvedRelationships
+                || other.sourceLeafReaderKeys.isEmpty()
+                || other.sourceMaxDoc >= searcher.maxDoc()) {
             return false;
         }
         if (searcher.getSlowAtomicReader().getLiveDocs() != null) {
