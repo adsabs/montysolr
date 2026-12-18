@@ -1547,8 +1547,6 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='1']", "//doc/str[@name='id'][.='1211']");
     }
 
-    }
-
     public void testQueryHashDistinguishesAdditionalAuthorClause() throws Exception {
         Query aq = assertQueryEquals(req("defType", "aqp", "q", "author:\"Accomazzi, A\" abs:\"ADS\" year:2000-2015"),
                 "+(author:accomazzi, a | author:accomazzi, a* | author:accomazzi,) +(abstract:acr::ads title:acr::ads keyword:acr::ads) +year:[2000 TO 2015]",
