@@ -699,7 +699,7 @@ DOLLAR_AFTER_QUOTE
 
 fragment AS_CHAR
   :
-  ~('0' .. '9' | ' ' | '\"' | '\u201C' | '\u201D' | '\u201E' | COMMA | PLUS | MINUS | '$')
+  ~('0' .. '9' | ' ' | '\"' | '\u201C' | '\u201D' | '\u201E' | COMMA | PLUS | MINUS | '$' | LPAREN | RPAREN)
   ;
 
 fragment AUTHOR_CHAR
