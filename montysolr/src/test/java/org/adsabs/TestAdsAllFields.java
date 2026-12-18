@@ -488,15 +488,6 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
         assertQ(req("q", "id:100"),
                 "//*[@numFound='1']"
         );
-        assertQ(req("q", "author_native:\"张伟\"", "fl", "id,author_native"),
-                "//*[@numFound='1']",
-                "//doc/str[@name='id'][.='100']",
-                "//doc/arr[@name='author_native']/str[.='张伟']"
-        );
-        assertQ(req("q", "author_native:\"Γεώργιος Παπαδόπουλος\""),
-                "//*[@numFound='1']",
-                "//doc/str[@name='id'][.='100']"
-        );
     }
 
     public void testIdentifiersAndSimpleTextFields() throws Exception {
@@ -508,6 +499,15 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
 
         assertQ(req("q", "id:100"), "//*[@numFound='1']");
         assertQ(req("q", "id:0100"), "//*[@numFound='0']");
+        assertQ(req("q", "author_native:\"张伟\"", "fl", "id,author_native"),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='100']",
+                "//doc/arr[@name='author_native']/str[.='张伟']"
+        );
+        assertQ(req("q", "author_native:\"Γεώργιος Παπαδόπουλος\""),
+                "//*[@numFound='1']",
+                "//doc/str[@name='id'][.='100']"
+        );
 
         /*
          * recid - recid is a int field
