@@ -3,7 +3,9 @@ package org.apache.solr.search;
 import monty.solr.util.MontySolrQueryTestCase;
 import monty.solr.util.MontySolrSetup;
 import monty.solr.util.SolrTestSetup;
+import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
+import org.apache.lucene.queries.spans.FieldMaskingSpanQuery;
 import org.apache.lucene.queryparser.flexible.aqp.TestAqpAdsabs;
 import org.apache.lucene.search.*;
 import org.apache.lucene.index.MultiTerms;
@@ -503,6 +505,29 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/str[@name='id'][.='1740']");
     }
+    public void testFirstAuthorRemapping() throws Exception {
+        // Simple case
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:\"^foo\""),
+                "FunctionScoreQuery(ConstantScore(mask(spanPosRange(author_nosyn:foo,, 0, 1)) as first_author_nosyn), scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+
+        // Complex case
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:(^accomazzi kurtz)"),
+                "FunctionScoreQuery(+ConstantScore(mask(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)) as first_author) +ConstantScore(author_nosyn:kurtz,), scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:((^accomazzi AND kurtz) OR (^accomazzi AND lockhart))"),
+                "FunctionScoreQuery((+ConstantScore(mask(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)) as first_author) +ConstantScore(author_nosyn:kurtz,)) (+ConstantScore(mask(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)) as first_author) +ConstantScore(author_nosyn:lockhart,)), scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+        // first_
+    }
+
 
     public void testMixedSemicolonAuthorOrderKeepsPerNameVariations() throws Exception {
         List<String> naturalFirst = authorQueryTokens("Kepler 1362 b; Smith, John Paul");
@@ -1468,6 +1493,18 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 BooleanQuery.class);
 
 
+        // custom scoring should be possible even with constant scores
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:\"foo\""),
+                "FunctionScoreQuery(ConstantScore(author_nosyn:foo,), scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
+
+        assertQueryEquals(
+                req("defType", "aqp", "aqp.constant_scoring", "author^1", "aqp.classic_scoring.modifier", "0.6", "q",
+                        "=author:\"^foo\""),
+                "FunctionScoreQuery(ConstantScore(mask(spanPosRange(author_nosyn:foo,, 0, 1)) as first_author_nosyn), scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
 
         assertQueryEquals(req("defType", "aqp", "q", "similar(bibcode:XX)"), "MatchNoDocsQuery(\"\")",
                 MatchNoDocsQuery.class);
@@ -1523,6 +1560,22 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
     }
 
     public void testConstantScoreFunctionWrapsBoostedQuery() throws Exception {
+        // another method for constant scoring for fields (this time applied
+        // universally; to
+        // every query type used in a field)
+        assertQueryEquals(req("defType", "aqp", "aqp.constant_scoring", "author^1", "q", "=author:\"foo\""),
+                "ConstantScore(author_nosyn:foo,)", ConstantScoreQuery.class);
+
+        // https://github.com/romanchyla/montysolr/issues/101
+        assertQueryEquals(req("defType", "aqp", "q", "=author:\"foo, bar\""), "author_nosyn:foo, bar", TermQuery.class);
+        assertQueryEquals(req("defType", "aqp", "q", "pos(=author:\"foo, bar\", 1)"),
+                "mask(spanPosRange(author_nosyn:foo, bar, 0, 1)) as first_author_nosyn",
+                FieldMaskingSpanQuery.class);
+        assertQueryEquals(req("defType", "aqp", "q", "=author:\"^foo, bar\""),
+                "mask(spanPosRange(author_nosyn:foo, bar, 0, 1)) as first_author_nosyn",
+                FieldMaskingSpanQuery.class);
+
+        // constant() score
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo)"), "ConstantScore(title:foo)",
                 ConstantScoreQuery.class);
         assertQueryEquals(req("defType", "aqp", "q", "constant(title:foo^2)"), "ConstantScore((title:foo)^2.0)",
@@ -1666,11 +1719,11 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 
     public void testNestedCitationFunctionsWithPositionalAuthor() throws Exception {
         assertQueryEquals(req("defType", "aqp", "q", "citations(author:\"^kurtz\")"),
-                "SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
+                "SecondOrderQuery(mask(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1)) as first_author, collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
 
         assertQueryEquals(req("defType", "aqp", "q", "citations(citations(author:\"^kurtz\"))"),
-                "SecondOrderQuery(SecondOrderQuery(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1), collector=SecondOrderCollectorCitedBy(cache:citations-cache)), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
+                "SecondOrderQuery(SecondOrderQuery(mask(spanPosRange(spanOr([author:kurtz,, SpanMultiTermQueryWrapper(author:kurtz,*)]), 0, 1)) as first_author, collector=SecondOrderCollectorCitedBy(cache:citations-cache)), collector=SecondOrderCollectorCitedBy(cache:citations-cache))",
                 SecondOrderQuery.class);
     }
 
@@ -1763,6 +1816,11 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
 //                "spanPosRange(spanOr([author:accomazzi, a, SpanMultiTermQueryWrapper(author:accomazzi, a*), author:accomazzi,]), 0, 100)",
 //                SpanPositionRangeQuery.class);
 
+        // notice the use of modifier '=' (if it is lowercased, it means _nosyn analyzer
+        // was used)
+        assertQueryEquals(req("defType", "aqp", "q", "pos(=author:\"Accomazzi, A\", 1)"),
+                "mask(spanPosRange(author_nosyn:accomazzi, a, 0, 1)) as first_author_nosyn",
+                FieldMaskingSpanQuery.class);
 //        assertQueryEquals(req("defType", "aqp", "q", "pos(+author:\"Accomazzi, A\", 1, 1)"),
 //                "spanPosRange(spanOr([author:accomazzi, a, SpanMultiTermQueryWrapper(author:accomazzi, a*), author:accomazzi,]), 0, 1)",
 //                SpanPositionRangeQuery.class);
@@ -2201,13 +2259,43 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                         + "(keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de))",
                 BooleanQuery.class);
 
+        /*
+        assertQueryEquals(req("defType", "aqp", "q", "abs:\"dark energy\"", "aqp.classic_scoring.modifier", "0.6"),
+                "custom((abstract:\"dark energy\" | Synonym(abstract:acr::de abstract:syn::dark energy abstract:syn::de)) "
+                        + "(title:\"dark energy\" | Synonym(title:acr::de title:syn::dark energy title:syn::de)) "
+                        + "(keyword:\"dark energy\" | Synonym(keyword:acr::de keyword:syn::dark energy keyword:syn::de)), "
+                        + "sum(float(cite_read_boost),const(0.6)))",
+                FunctionScoreQuery.class);
+         */
+
+        assertQueryContains(req("defType", "aqp", "q", "author:\"foo, bar\"", "aqp.classic_scoring.modifier", "0.5"),
+                "scored by boost(sum(float(cite_read_boost),const(0.5))))",
+                FunctionScoreQuery.class);
+
+        assertQueryNotContains(req("defType", "aqp", "q", "author:\"^foo, bar\"", "no.classic_scoring.modifier", "0.5"),
+                "scored by",
+                FieldMaskingSpanQuery.class);
+        assertQueryContains(req("defType", "aqp", "q", "author:\"^foo, bar\"", "aqp.classic_scoring.modifier", "0.5"),
+                "scored by boost(sum(float(cite_read_boost),const(0.5))))",
+                FunctionScoreQuery.class);
+
+        assertQueryContains(
+                req("defType", "aqp", "q", "foo bar aqp(baz)", "aqp.classic_scoring.modifier", "0.6", "qf",
+                        "title keyword"),
+                "scored by boost(sum(float(cite_read_boost),const(0.6))))",
+                FunctionScoreQuery.class);
 
         // when used in conjunction with constant scoring, custom modifies constant (but
         // it won't replace it)
         assertQueryEquals(
                 req("defType", "aqp", "q", "^accomazzi", "aqp.constant_scoring", "author^5", "qf", "author title"),
-                "(ConstantScore(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)))^5.0",
+                "(ConstantScore(mask(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)) as first_author))^5.0",
                 BoostQuery.class);
+        assertQueryContains(
+                req("defType", "aqp", "q", "^accomazzi", "aqp.classic_scoring.modifier", "0.5", "aqp.constant_scoring",
+                        "author^5", "qf", "author title"),
+                "FunctionScoreQuery((ConstantScore(mask(spanPosRange(spanOr([author:accomazzi,, SpanMultiTermQueryWrapper(author:accomazzi,*)]), 0, 1)) as first_author))^5.0, scored by boost(sum(float(cite_read_boost),const(0.5))))",
+                FunctionScoreQuery.class);
 
     }
 

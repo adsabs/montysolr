@@ -9,11 +9,13 @@ import org.apache.lucene.index.NumericDocValues;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
+import org.apache.lucene.queries.spans.FieldMaskingSpanQuery;
 import org.apache.lucene.queryparser.flexible.aqp.NestedParseException;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpANTLRNode;
 import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpFunctionQueryNode;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpRequestParams;
+import org.apache.lucene.queryparser.flexible.aqp.parser.AqpStandardQueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.aqp.parser.AqpSubqueryParser;
 import org.apache.lucene.queryparser.flexible.aqp.parser.AqpSubqueryParserFull;
 import org.apache.lucene.queryparser.flexible.aqp.util.AqpQueryParserUtil;
@@ -306,6 +308,11 @@ public class AqpAdsabsSubQueryProvider implements
         parsers.put("pos", new AqpSubqueryParserFull() {
             @Override
             public Query parse(FunctionQParser fp) throws SyntaxError {
+                return parse(fp, null);
+            }
+
+            @Override
+            public Query parse(FunctionQParser fp, QueryConfigHandler configHandler) throws SyntaxError {
                 Query query = fp.parseNestedQuery();
                 int start = fp.parseInt();
                 int end = start;
@@ -334,7 +341,7 @@ public class AqpAdsabsSubQueryProvider implements
                     wrapConstant = true;
                 }
                 Set<String> virtualFields = getVirtualFields(fp);
-                query = buildPositionQuery(fp, converter, query, start, end, virtualFields);
+                query = buildPositionQuery(fp, converter, query, start, end, virtualFields, configHandler);
 
                 if (wrapConstant)
                     query = new ConstantScoreQuery(query);
@@ -344,21 +351,22 @@ public class AqpAdsabsSubQueryProvider implements
             }
 
             private Query buildPositionQuery(FunctionQParser fp, SpanConverter converter, Query query,
-                                             int start, int end, Set<String> virtualFields)
+                                             int start, int end, Set<String> virtualFields,
+                                             QueryConfigHandler configHandler)
                     throws SyntaxError {
                 if (virtualFields.isEmpty()) {
                     String queryField = getField(query);
                     return createPositionQuery(fp, converter, query, queryField, start, end,
-                            getPositionIncrementGap(fp, queryField));
+                            getPositionIncrementGap(fp, queryField), configHandler);
                 }
                 if (query instanceof BoostQuery) {
                     return new BoostQuery(buildPositionQuery(fp, converter,
-                            ((BoostQuery) query).getQuery(), start, end, virtualFields),
+                            ((BoostQuery) query).getQuery(), start, end, virtualFields, configHandler),
                             ((BoostQuery) query).getBoost());
                 }
                 if (query instanceof ConstantScoreQuery) {
                     return new ConstantScoreQuery(buildPositionQuery(fp, converter,
-                            ((ConstantScoreQuery) query).getQuery(), start, end, virtualFields));
+                            ((ConstantScoreQuery) query).getQuery(), start, end, virtualFields, configHandler));
                 }
 
                 Set<String> queryFields = getFields(query);
@@ -372,7 +380,8 @@ public class AqpAdsabsSubQueryProvider implements
                     BooleanQuery.Builder builder = new BooleanQuery.Builder();
                     builder.setMinimumNumberShouldMatch(original.getMinimumNumberShouldMatch());
                     for (BooleanClause clause : original.clauses()) {
-                        builder.add(buildPositionQuery(fp, converter, clause.getQuery(), start, end, virtualFields),
+                        builder.add(buildPositionQuery(fp, converter, clause.getQuery(), start, end, virtualFields,
+                                configHandler),
                                 clause.getOccur());
                     }
                     return builder.build();
@@ -386,7 +395,8 @@ public class AqpAdsabsSubQueryProvider implements
                     }
                     List<Query> disjuncts = new ArrayList<>();
                     for (Query disjunct : ((DisjunctionMaxQuery) query).getDisjuncts()) {
-                        disjuncts.add(buildPositionQuery(fp, converter, disjunct, start, end, virtualFields));
+                        disjuncts.add(buildPositionQuery(fp, converter, disjunct, start, end, virtualFields,
+                                configHandler));
                     }
                     return new DisjunctionMaxQuery(disjuncts,
                             ((DisjunctionMaxQuery) query).getTieBreakerMultiplier());
@@ -395,7 +405,7 @@ public class AqpAdsabsSubQueryProvider implements
                 if (queryFields.size() <= 1) {
                     String queryField = getField(query);
                     return createPositionQuery(fp, converter, query, queryField, start, end,
-                            getPositionIncrementGap(fp, queryField));
+                            getPositionIncrementGap(fp, queryField), configHandler);
                 }
                 if (virtualFields.isEmpty() || !virtualFields.containsAll(queryFields)) {
                     throw new SyntaxError("`pos` queries cannot handle explicit multi-field queries; " +
@@ -590,7 +600,8 @@ public class AqpAdsabsSubQueryProvider implements
 
 
             private Query createPositionQuery(FunctionQParser fp, SpanConverter converter, Query query, String queryField,
-                                              int start, int end, int positionIncrementGap)
+                                              int start, int end, int positionIncrementGap,
+                                              QueryConfigHandler configHandler)
                     throws SyntaxError {
                 boolean positionalConjunction = query instanceof BooleanQuery
                         && ((BooleanQuery) query).clauses().size() > 1
@@ -630,6 +641,18 @@ public class AqpAdsabsSubQueryProvider implements
                     SyntaxError ex = new SyntaxError(e.getMessage(), e);
                     ex.setStackTrace(e.getStackTrace());
                     throw ex;
+                }
+
+                if (configHandler != null && start == 1 && end == 1) {
+                    String replacementField = configHandler
+                            .get(AqpAdsabsQueryConfigHandler.ConfigurationKeys.FIRST_POSITION_REMAPPING)
+                            .getOrDefault(queryField, "");
+
+                    if (!replacementField.isEmpty()) {
+                        SpanQuery firstPosition = new SpanPositionRangeQuery(spanQuery,
+                                (start - 1) * positionIncrementGap, end * positionIncrementGap);
+                        return new FieldMaskingSpanQuery(firstPosition, replacementField);
+                    }
                 }
 
                 if (start < 0 || end < 0) {
@@ -1598,7 +1621,7 @@ public class AqpAdsabsSubQueryProvider implements
 
         // TODO: builder is reusing parser object; that may be bad if two threads
         // are accessing it. Not happening now, but ...
-        return new AqpSubQueryTreeBuilder(provider, parser);
+        return new AqpSubQueryTreeBuilder(provider, parser, config);
 
     }
 
