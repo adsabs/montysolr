@@ -141,7 +141,7 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                 if (origNameInfo.noOfParts > AuthorCreateQueryVariationsFilter.MAX_NAME_PARTS) {
                     return;
                 }
-                if (level[0] == 1) {
+                if (visitedTextNodes[0] == 1) {
                     try {
                         String[] synonyms = getSynonyms(origNameInfo.origName);
                         if (synonyms != null) {
