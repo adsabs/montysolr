@@ -212,21 +212,21 @@ public class TestAlignedFieldQuery extends MontySolrQueryTestCase {
     public void testSameSlopAcrossStoredFieldTypes() throws Exception {
         try {
             assertU(adoc("id", "6101", "bibcode", "b6101", "title", "rotation profile interferometry",
-                    "keyword_facet", "Target", "simbid", "42", "slot_numbers", "42", "slot_numbers", "9",
+                    "keyword_facet", "Target", "slot_indexed_numbers", "42", "slot_numbers", "42", "slot_numbers", "9",
                     "slot_labels", "Target", "slot_labels", "Other", "slot_longs", "4294967297",
                     "slot_doubles", "16777217.25", "slot_dates", "2020-10-01T12:00:00Z",
                     "slot_payloads", "indicator|7"));
             assertU(adoc("id", "6102", "bibcode", "b6102", "title", "interferometry",
                     "keyword_facet", "Other", "keyword_facet", "Target",
-                    "simbid", "9", "simbid", "42", "slot_numbers", "9", "slot_numbers", "42",
+                    "slot_indexed_numbers", "9", "slot_indexed_numbers", "42", "slot_numbers", "9", "slot_numbers", "42",
                     "slot_labels", "Other", "slot_labels", "Target", "slot_longs", "1",
                     "slot_doubles", "16777218.0", "slot_dates", "2020-10-02T12:00:00Z",
                     "slot_payloads", "indicator|8"));
             assertU(adoc("id", "6103", "bibcode", "b6103", "title", "rotation",
-                    "title", "profile interferometry", "keyword_facet", "Target", "simbid", "42"));
+                    "title", "profile interferometry", "keyword_facet", "Target", "slot_indexed_numbers", "42"));
             assertU(adoc("id", "6104", "bibcode", "b6104", "title", "filler", "title", "interferometry",
                     "keyword_facet", "Other", "keyword_facet", "-", "keyword_facet", "Other",
-                    "keyword_facet", "Target", "simbid", "9", "simbid", "9", "simbid", "9", "simbid", "42"));
+                    "keyword_facet", "Target", "slot_indexed_numbers", "9", "slot_indexed_numbers", "9", "slot_indexed_numbers", "9", "slot_indexed_numbers", "42"));
             assertU(adoc("id", "6105", "bibcode", "b6105", "title", "interferometry", "keyword_facet", "target"));
             assertU(commit("waitSearcher", "true"));
 
@@ -237,8 +237,8 @@ public class TestAlignedFieldQuery extends MontySolrQueryTestCase {
             assertSameIds("same(title:interferometry, keyword_facet:Target, 2)", "6101", "6102", "6103", "6104");
             assertSameIds("same(title:interferometry, keyword_facet:Target, 2147483647)",
                     "6101", "6102", "6103", "6104");
-            assertSameIds("same(title:interferometry, simbid:42)", "6101");
-            assertSameIds("same(title:interferometry, simbid:[40 TO 43], 1)", "6101", "6102", "6103");
+            assertSameIds("same(title:interferometry, slot_indexed_numbers:42)", "6101");
+            assertSameIds("same(title:interferometry, slot_indexed_numbers:[40 TO 43], 1)", "6101", "6102", "6103");
             assertSameIds("same(title:interferometry, slot_numbers:42)", "6101");
             assertSameIds("same(title:interferometry, slot_numbers:[40 TO 43], 1)", "6101", "6102");
             assertSameIds("same(title:interferometry, slot_numbers:[42 TO *])", "6101");
