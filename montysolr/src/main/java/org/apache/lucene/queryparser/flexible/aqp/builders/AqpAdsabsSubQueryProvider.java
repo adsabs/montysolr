@@ -400,7 +400,7 @@ public class AqpAdsabsSubQueryProvider implements
                 if (queryFields.size() <= 1) {
                     String queryField = getField(query);
                     return createPositionQuery(fp, converter, query, queryField, start, end,
-                            getPositionIncrementGap(fp, queryField));
+                            getPositionIncrementGap(fp, queryField), configHandler);
                 }
                 if (virtualFields.isEmpty() || !virtualFields.containsAll(queryFields)) {
                     throw new SyntaxError("`pos` queries cannot handle explicit multi-field queries; " +
