@@ -3,6 +3,7 @@ package org.apache.solr.search;
 import monty.solr.util.MontySolrQueryTestCase;
 import monty.solr.util.MontySolrSetup;
 import monty.solr.util.SolrTestSetup;
+import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.queries.mlt.MoreLikeThisQuery;
 import org.apache.lucene.queries.spans.FieldMaskingSpanQuery;
 import org.apache.lucene.queryparser.flexible.aqp.TestAqpAdsabs;
@@ -527,7 +528,6 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
         // first_
     }
 
-    public void testSpecialCases() throws Exception {
 
     public void testMixedSemicolonAuthorOrderKeepsPerNameVariations() throws Exception {
         List<String> naturalFirst = authorQueryTokens("Kepler 1362 b; Smith, John Paul");
