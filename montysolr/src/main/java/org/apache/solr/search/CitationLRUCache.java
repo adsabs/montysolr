@@ -98,6 +98,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     private List<Object> sourceLeafReaderKeys = Collections.emptyList();
     private boolean hasUnresolvedRelationships;
     private boolean loadedFromDisk;
+    private boolean hasIndexSnapshot;
     private boolean incrementalReuseSafe;
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -355,6 +356,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     public void warm(SolrIndexSearcher searcher, SolrCache<K, V> old) {
 
         long warmingStartTime = System.nanoTime();
+        hasIndexSnapshot = false;
         incrementalReuseSafe = false;
         if (isAutowarmingOn()) {
             isWarming = true;
@@ -368,6 +370,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
                     try {
                         ccrw.load(this);
                         loadedFromDisk = true;
+                        hasIndexSnapshot = true;
                         buildMe = false;
                         log.info("Warming cache done " + name() + " (# entries:" + relationships.size() + "): " + searcher);
                     } catch (IOException e) {
@@ -410,7 +413,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
     private void rememberSourceReader(SolrIndexSearcher searcher) {
         sourceReaderHashCode = searcher.hashCode();
         sourceMaxDoc = searcher.maxDoc();
-        if (!incrementalReuseSafe) {
+        if (!hasIndexSnapshot) {
             sourceLeafReaderKeys = Collections.emptyList();
             return;
         }
@@ -509,24 +512,31 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
             }
         }
 
+        hasIndexSnapshot = true;
         incrementalReuseSafe = !hasUnresolvedRelationships;
     }
 
     private void warmIncrementally(SolrIndexSearcher searcher, SolrCache<K, V> old) throws IOException {
-        if (regenerator == null) {
-            return;
-        }
         incrementalReuseSafe = false;
-        if (!canReuseIncrementally(searcher, old)) {
-            if (old instanceof CitationLRUCache) {
-                warmLegacyIncrementally(searcher, (CitationLRUCache<K, V>) old);
-            } else {
-                warmRebuildEverything(searcher, old);
-            }
+        if (!(old instanceof CitationLRUCache)) {
+            warmRebuildEverything(searcher, old);
             return;
         }
 
         CitationLRUCache<K, V> other = (CitationLRUCache<K, V>) old;
+        if (!other.hasIndexSnapshot) {
+            if (other.relationships.isEmpty()) {
+                warmRebuildEverything(searcher, old);
+            } else if (regenerator != null) {
+                warmLegacyIncrementally(searcher, other);
+            }
+            return;
+        }
+        if (!canReuseIncrementally(searcher, old)) {
+            warmRebuildEverything(searcher, old);
+            return;
+        }
+ 
         int firstNewDoc = other.sourceMaxDoc;
         List<String> identifierFields = getFields(searcher, this.identifierFields);
         Map<K, V> newIdentifiers = new LinkedHashMap<>(16, 0.75f, true);
@@ -562,6 +572,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
         }
 
         if (this.referenceFields.length == 0 && this.citationFields.length == 0) {
+            hasIndexSnapshot = true;
             incrementalReuseSafe = true;
             return;
         }
@@ -610,6 +621,7 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
                         }
                     });
         }
+        hasIndexSnapshot = true;
         incrementalReuseSafe = !hasUnresolvedRelationships;
     }
 
@@ -674,7 +686,8 @@ public class CitationLRUCache<K, V> extends SolrCacheBase implements CitationCac
             return false;
         }
         CitationLRUCache<?, ?> other = (CitationLRUCache<?, ?>) old;
-        if (!other.incrementalReuseSafe || other.loadedFromDisk || other.hasUnresolvedRelationships
+        if (!other.hasIndexSnapshot || !other.incrementalReuseSafe || other.loadedFromDisk
+                || other.hasUnresolvedRelationships
                 || other.sourceLeafReaderKeys.isEmpty()
                 || other.sourceMaxDoc >= searcher.maxDoc()) {
             return false;
