@@ -1291,6 +1291,21 @@ public class AqpPostAnalysisProcessor extends AqpQueryNodeProcessorImpl {
             oneQuery.add(copyOfNodes);
         }
 
+        final int[] measurePaths(List<List<Integer>> paths) {
+            int[] measuredPaths = new int[paths.size()];
+            int j = 0;
+            for (List<Integer> path : paths) {
+                assert path.size() % 2 == 0;
+                int length = 0;
+                for (int i = 0; i < path.size(); i = i + 2) {
+                    length += path.get(i + 1) - path.get(i);
+                }
+                length += (path.size() / 2) - 1; // number of edges (assuming it equals 1 space, hm...)
+                measuredPaths[j++] = length;
+            }
+            return measuredPaths;
+        }
+
         private boolean isWhitespaceGap(List<Integer> path, int gapIndex) {
             QueryNode sourceNode = findSourceNode();
             if (sourceNode == null) {

@@ -464,7 +464,7 @@ public class AqpAnalyzerQueryNodeProcessor extends QueryNodeProcessorImpl {
         node.setTag(SOURCE_QUERY_START, queryStart);
     }
 
-    private List<IndexTokenPosition> getIndexTokenPositions(String field,
+    List<IndexTokenPosition> getIndexTokenPositions(String field,
             String text) throws IOException {
         String key = field + "\u0000" + text;
         List<IndexTokenPosition> cached = indexPositionCache.get(key);

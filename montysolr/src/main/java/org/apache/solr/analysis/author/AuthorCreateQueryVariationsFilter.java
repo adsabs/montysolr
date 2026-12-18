@@ -157,7 +157,7 @@ public final class AuthorCreateQueryVariationsFilter extends TokenFilter {
                 for (int i = 0; i < idx.length; i++) {
                     idx[i] = ids.get(i);
                 }
-                List<int[]> combinations = generateCombinations(idx);
+                List<int[]> combinations = comb(idx);
                 for (int[] comb : combinations) {
                     String[] newParts = Arrays.copyOf(parts, parts.length);
                     for (int x : comb) {
@@ -219,7 +219,7 @@ public final class AuthorCreateQueryVariationsFilter extends TokenFilter {
         origAuthorName = null;
     }
 
-    private List<int[]> generateCombinations(int... items) {
+    List<int[]> comb(int... items) {
         ArrayList<int[]> combinations = new ArrayList<int[]>();
         Arrays.sort(items);
         for (int k = 1; k <= items.length; k++) {

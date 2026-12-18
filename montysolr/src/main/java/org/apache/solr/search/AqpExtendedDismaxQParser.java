@@ -303,7 +303,7 @@ public class AqpExtendedDismaxQParser extends QParser {
 
         Query query = null;
         try {
-            up.setUnfieldedSimpleClauses(clauses);
+            up.setUnfieldedClauseModifiers(clauses);
             up.setRemoveStopFilter(!config.stopwords);
             up.exceptions = true;
             up.resetUnfieldedClauseCursor();
@@ -934,7 +934,7 @@ public class AqpExtendedDismaxQParser extends QParser {
             removeStopFilter = remove;
         }
 
-        private void setUnfieldedSimpleClauses(List<Clause> clauses) {
+        void setUnfieldedClauseModifiers(List<Clause> clauses) {
             List<Clause> simpleClauses = new ArrayList<>();
             for (Clause clause : clauses) {
                 if (clause.field == null && !clause.isPhrase && !clause.hasWhitespace
