@@ -142,12 +142,12 @@
       1. query that sorts data by bibcode
       2. warm_cache()
       
-    You can disable the cache/and cache-warming/ by setting the values
-    to zero
+    On index-only nodes, set montysolr.enable.citation_cache=false
+    to omit this cache and skip building the citation graph.
      -->
-    <!--
     <cache name="citations-cache"
               class="solr.CitationLRUCache"
+              enabled="${montysolr.enable.citation_cache:true}"
               size="${solr.citationCache.size:512}"
               initialSize="${solr.citationCache.initialSize:512}"
               autowarmCount="${solr.citationCache.autowarmCount:128}"
@@ -158,7 +158,6 @@
               dumpCache="${montysolr.enable.write:true}"
               loadDumpedCache="${montysolr.load.citation_cache:true}"
               />
-	    -->
               
     <enableLazyFieldLoading>true</enableLazyFieldLoading>
 
@@ -808,21 +807,17 @@
   <requestHandler name="/perf" class="perf.CreatePerformanceQueriesHandler">
   </requestHandler>
   
-  <!--
   <transformer name="citations" class="org.apache.solr.response.transform.CitationsTransformerFactory" >
     <str name="cache-name">citations-cache</str>
     <str name="resolution-field">bibcode</str>
   </transformer>
-	  -->
 
   <transformer name="fields" class="org.apache.solr.response.transform.FieldTransformerFactory" >
   </transformer>  
   
   <queryParser name="bitset" class="solr.search.BitSetQParserPlugin">
     <lst name="defaults">
-	    <!--
       <str name="cache-mapping">bibcode:citations-cache</str>
-	    -->
       <str name="allowed-fields">bibcode,recid</str>
     </lst>
   </queryParser>
