@@ -142,11 +142,12 @@
       1. query that sorts data by bibcode
       2. warm_cache()
       
-    You can disable the cache/and cache-warming/ by setting the values
-    to zero
+    On index-only nodes, set montysolr.enable.citation_cache=false
+    to omit this cache and skip building the citation graph.
      -->
     <cache name="citations-cache"
               class="solr.CitationLRUCache"
+              enabled="${montysolr.enable.citation_cache:true}"
               size="${solr.citationCache.size:512}"
               initialSize="${solr.citationCache.initialSize:512}"
               autowarmCount="${solr.citationCache.autowarmCount:128}"
