@@ -1120,6 +1120,7 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']"
         );
+        assertQ(req("q", "keyword:\"mechanics foo\""), "//*[@numFound='0']");
         assertQ(req("q", "keyword:\"Classical Statistical Mechanics\""), // should be case-insensitive
                 "//*[@numFound='1']",
                 "//doc/int[@name='recid'][.='100']"
