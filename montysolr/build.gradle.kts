@@ -29,6 +29,7 @@ dependencies {
 
 	implementation("com.google.guava:guava:33.2.1-jre")
 	implementation("com.anyascii:anyascii:0.3.2")
+	implementation("it.unimi.dsi:fastutil-core:8.5.12")
 
 	// Match the Log4j modules supplied by Solr 9.6.1.
 	implementation("org.apache.logging.log4j:log4j-layout-template-json:2.21.0")
