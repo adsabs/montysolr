@@ -18,6 +18,7 @@ package org.apache.lucene.queryparser.flexible.aqp.processors;
 
 import org.apache.lucene.index.Term;
 import org.apache.lucene.queryparser.flexible.aqp.builders.AqpQueryTreeBuilder;
+import org.apache.lucene.queryparser.flexible.aqp.builders.AqpScoringQueryNodeBuilder;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpAdsabsQueryConfigHandler;
 import org.apache.lucene.queryparser.flexible.aqp.config.AqpRequestParams;
 import org.apache.lucene.queryparser.flexible.aqp.nodes.AqpAdsabsScoringQueryNode;
@@ -36,6 +37,7 @@ import org.apache.lucene.queryparser.flexible.standard.nodes.RegexpQueryNode;
 import org.apache.lucene.queryparser.flexible.standard.nodes.WildcardQueryNode;
 import org.apache.lucene.queryparser.flexible.standard.processors.MultiTermRewriteMethodProcessor;
 import org.apache.lucene.search.MultiTermQuery;
+import org.apache.lucene.search.Query;
 import org.apache.solr.common.params.ModifiableSolrParams;
 import org.apache.solr.request.SolrQueryRequest;
 import org.apache.solr.schema.FieldType;
@@ -51,6 +53,7 @@ public class AqpChangeRewriteMethodProcessor extends
     boolean first = true;
     public static final String TOPN_SCORE_APPLIED = "aqp.topn.score.applied";
     public static final String TOPN_SCORE_MODIFIER = "aqp.topn.score.modifier";
+    public static final String TOPN_OWNED_SCORING = "aqp.topn.owned.scoring";
     private Set<String> types = null;
     private Set<String> fields = null;
     private Set<String> ignoredFields = null;
@@ -88,12 +91,27 @@ public class AqpChangeRewriteMethodProcessor extends
         return false;
     }
 
-    private QueryNode scoreNonTopN(QueryNode node, float modifier) {
+    @SuppressWarnings("unchecked")
+    private Set<Query> getOwnedScoring(Map<Object, Object> requestContext) {
+        Object existing = requestContext.get(TOPN_OWNED_SCORING);
+        if (existing instanceof Set<?>) {
+            return (Set<Query>) existing;
+        }
+        Set<Query> created = Collections.newSetFromMap(new IdentityHashMap<>());
+        requestContext.put(TOPN_OWNED_SCORING, created);
+        return created;
+    }
+
+    private QueryNode scoreNonTopN(
+            QueryNode node, float modifier, Set<Query> ownedScoring) {
         if (isTopNOnly(node)) {
             return node;
         }
-        if (!containsTopN(node)) {
-            return new AqpAdsabsScoringQueryNode(node, "cite_read_boost", modifier);
+        if (!containsTopN(node) || node instanceof AqpFunctionQueryNode) {
+            AqpAdsabsScoringQueryNode scoringNode =
+                    new AqpAdsabsScoringQueryNode(node, "cite_read_boost", modifier);
+            scoringNode.setTag(AqpScoringQueryNodeBuilder.TOPN_OWNED_SCORING_TAG, ownedScoring);
+            return scoringNode;
         }
         List<QueryNode> children = node.getChildren();
         if (children == null || children.isEmpty()) {
@@ -101,7 +119,7 @@ public class AqpChangeRewriteMethodProcessor extends
         }
         List<QueryNode> rewritten = new ArrayList<>(children.size());
         for (QueryNode child : children) {
-            rewritten.add(scoreNonTopN(child, modifier));
+            rewritten.add(scoreNonTopN(child, modifier, ownedScoring));
         }
         node.set(rewritten);
         return node;
@@ -120,12 +138,13 @@ public class AqpChangeRewriteMethodProcessor extends
                 // lazy nested parsers, including opaque function arguments
                 // whose topn() nodes are not visible in this AST.
                 req.getContext().put(TOPN_SCORE_MODIFIER, modifier);
+                Set<Query> ownedScoring = getOwnedScoring(req.getContext());
                 if (containsTopN(node)) {
                     ModifiableSolrParams params = new ModifiableSolrParams(req.getParams());
                     params.remove("aqp.classic_scoring.modifier");
                     req.setParams(params);
 
-                    node = scoreNonTopN(node, modifier);
+                    node = scoreNonTopN(node, modifier, ownedScoring);
                     first = false;
                     return node;
                 }
@@ -137,8 +156,10 @@ public class AqpChangeRewriteMethodProcessor extends
                 params.remove("aqp.classic_scoring.modifier");
                 req.setParams(params);
 
-
-                node = new AqpAdsabsScoringQueryNode(node, "cite_read_boost", modifier);
+                AqpAdsabsScoringQueryNode scoringNode =
+                        new AqpAdsabsScoringQueryNode(node, "cite_read_boost", modifier);
+                scoringNode.setTag(AqpScoringQueryNodeBuilder.TOPN_OWNED_SCORING_TAG, ownedScoring);
+                node = scoringNode;
             }
         }
         first = false;

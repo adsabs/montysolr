@@ -22,6 +22,7 @@ import org.apache.lucene.search.SecondOrderQuery;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 /**
  * @author rchyla
@@ -33,37 +34,93 @@ import java.util.List;
  */
 public class AqpScoringQueryNodeBuilder implements StandardQueryBuilder {
 
+    public static final String TOPN_OWNED_SCORING_TAG = "aqp.topn.owned.scoring.tag";
 
+    @SuppressWarnings("unchecked")
     public Query build(QueryNode queryNode) throws QueryNodeException {
-
-        AqpAdsabsScoringQueryNode q = (AqpAdsabsScoringQueryNode) queryNode;
-
-        Query query = (Query) queryNode.getChildren().get(0).getTag(
-                QueryTreeBuilder.QUERY_TREE_BUILDER_TAGID);
-
-        Query pushed = pushClassicScore(query, q.getSource(), q.getModifier(), true);
-        return pushed == null ? wrapQuery(query, q.getSource(), q.getModifier()) : pushed;
+        AqpAdsabsScoringQueryNode scoringNode = (AqpAdsabsScoringQueryNode) queryNode;
+        Query query = (Query) queryNode.getChildren().get(0)
+                .getTag(QueryTreeBuilder.QUERY_TREE_BUILDER_TAGID);
+        Object ownedTag = queryNode.getTag(TOPN_OWNED_SCORING_TAG);
+        Set<Query> ownedScoring = ownedTag instanceof Set<?> ? (Set<Query>) ownedTag : null;
+        return applyClassicScoring(query, scoringNode.getSource(), scoringNode.getModifier(), ownedScoring);
     }
 
-    private Query pushClassicScore(Query query, String source, float modifier, boolean scoreOrdinaryBranches) {
+    public static Query applyClassicScoring(
+            Query query, String source, float modifier, Set<Query> ownedScoring) {
+        if (ownedScoring != null && ownedScoring.contains(query)) {
+            return query;
+        }
+        Query pushed = pushClassicScore(query, source, modifier, true, ownedScoring);
+        return pushed == null ? wrapQuery(query, source, modifier) : pushed;
+    }
+
+    private static boolean containsOwnedScoring(Query query, Set<Query> ownedScoring) {
+        if (ownedScoring == null) {
+            return false;
+        }
+        if (ownedScoring.contains(query)) {
+            return true;
+        }
+        if (query instanceof FunctionScoreQuery functionScoreQuery) {
+            return containsOwnedScoring(functionScoreQuery.getWrappedQuery(), ownedScoring);
+        }
+        if (query instanceof BoostQuery boostQuery) {
+            return containsOwnedScoring(boostQuery.getQuery(), ownedScoring);
+        }
+        if (query instanceof ConstantScoreQuery constantScoreQuery) {
+            return containsOwnedScoring(constantScoreQuery.getQuery(), ownedScoring);
+        }
         if (query instanceof SecondOrderQuery secondOrderQuery) {
-            Query seed = pushClassicScore(secondOrderQuery.getQuery(), source, modifier, true);
+            return containsOwnedScoring(secondOrderQuery.getQuery(), ownedScoring);
+        }
+        if (query instanceof BooleanQuery booleanQuery) {
+            for (BooleanClause clause : booleanQuery.clauses()) {
+                if (containsOwnedScoring(clause.getQuery(), ownedScoring)) {
+                    return true;
+                }
+            }
+        }
+        if (query instanceof DisjunctionMaxQuery disjunctionMaxQuery) {
+            for (Query disjunct : disjunctionMaxQuery.getDisjuncts()) {
+                if (containsOwnedScoring(disjunct, ownedScoring)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Query pushClassicScore(
+            Query query, String source, float modifier, boolean scoreOrdinaryBranches,
+            Set<Query> ownedScoring) {
+        if (containsOwnedScoring(query, ownedScoring)) {
+            return null;
+        }
+        if (query instanceof SecondOrderQuery secondOrderQuery) {
+            Query seedQuery = secondOrderQuery.getQuery();
+            if (containsOwnedScoring(seedQuery, ownedScoring)) {
+                return wrapQuery(query, source, modifier);
+            }
+            Query seed = pushClassicScore(seedQuery, source, modifier, true, ownedScoring);
             if (seed == null) {
-                seed = wrapQuery(secondOrderQuery.getQuery(), source, modifier);
+                seed = wrapQuery(seedQuery, source, modifier);
             }
             return new SecondOrderQuery(seed, secondOrderQuery.getcollector());
         }
         if (query instanceof BoostQuery boostQuery) {
-            Query wrapped = pushClassicScore(boostQuery.getQuery(), source, modifier, scoreOrdinaryBranches);
+            Query wrapped = pushClassicScore(
+                    boostQuery.getQuery(), source, modifier, scoreOrdinaryBranches, ownedScoring);
             return wrapped == null ? null : new BoostQuery(wrapped, boostQuery.getBoost());
         }
         if (query instanceof FunctionScoreQuery functionScoreQuery) {
             Query wrapped = pushClassicScore(functionScoreQuery.getWrappedQuery(), source, modifier,
-                    scoreOrdinaryBranches);
+                    scoreOrdinaryBranches, ownedScoring);
             return wrapped == null ? null : new FunctionScoreQuery(wrapped, functionScoreQuery.getSource());
         }
         if (query instanceof ConstantScoreQuery constantScoreQuery) {
-            Query wrapped = pushClassicScore(constantScoreQuery.getQuery(), source, modifier, false);
+            Query wrapped = pushClassicScore(
+                    constantScoreQuery.getQuery(), source, modifier, false, ownedScoring);
             return wrapped == null ? null : new ConstantScoreQuery(wrapped);
         }
         if (query instanceof BooleanQuery booleanQuery) {
@@ -71,14 +128,21 @@ public class AqpScoringQueryNodeBuilder implements StandardQueryBuilder {
             BooleanQuery.Builder builder = null;
             for (int i = 0; i < clauses.size(); i++) {
                 BooleanClause clause = clauses.get(i);
+                if (containsOwnedScoring(clause.getQuery(), ownedScoring)) {
+                    if (builder != null) {
+                        builder.add(clause);
+                    }
+                    continue;
+                }
                 Query wrapped = pushClassicScore(clause.getQuery(), source, modifier,
-                        scoreOrdinaryBranches && clause.isScoring());
+                        scoreOrdinaryBranches && clause.isScoring(), ownedScoring);
                 if (builder == null && wrapped != null) {
                     builder = new BooleanQuery.Builder()
                             .setMinimumNumberShouldMatch(booleanQuery.getMinimumNumberShouldMatch());
                     for (int previous = 0; previous < i; previous++) {
                         BooleanClause previousClause = clauses.get(previous);
-                        if (scoreOrdinaryBranches && previousClause.isScoring()) {
+                        if (scoreOrdinaryBranches && previousClause.isScoring()
+                                && !containsOwnedScoring(previousClause.getQuery(), ownedScoring)) {
                             builder.add(wrapQuery(previousClause.getQuery(), source, modifier),
                                     previousClause.getOccur());
                         } else {
@@ -89,7 +153,8 @@ public class AqpScoringQueryNodeBuilder implements StandardQueryBuilder {
                 if (builder != null) {
                     if (wrapped != null) {
                         builder.add(wrapped, clause.getOccur());
-                    } else if (scoreOrdinaryBranches && clause.isScoring()) {
+                    } else if (scoreOrdinaryBranches && clause.isScoring()
+                            && !containsOwnedScoring(clause.getQuery(), ownedScoring)) {
                         builder.add(wrapQuery(clause.getQuery(), source, modifier), clause.getOccur());
                     } else {
                         builder.add(clause);
@@ -103,19 +168,26 @@ public class AqpScoringQueryNodeBuilder implements StandardQueryBuilder {
             List<Query> wrappedDisjuncts = null;
             int index = 0;
             for (Query disjunct : disjuncts) {
-                Query wrapped = pushClassicScore(disjunct, source, modifier, scoreOrdinaryBranches);
+                if (containsOwnedScoring(disjunct, ownedScoring)) {
+                    index++;
+                    continue;
+                }
+                Query wrapped = pushClassicScore(disjunct, source, modifier, scoreOrdinaryBranches, ownedScoring);
                 if (wrapped != null) {
                     if (wrappedDisjuncts == null) {
                         wrappedDisjuncts = new ArrayList<>(disjuncts);
                         if (scoreOrdinaryBranches) {
                             for (int previous = 0; previous < index; previous++) {
-                                wrappedDisjuncts.set(previous,
-                                        wrapQuery(wrappedDisjuncts.get(previous), source, modifier));
+                                if (!containsOwnedScoring(wrappedDisjuncts.get(previous), ownedScoring)) {
+                                    wrappedDisjuncts.set(previous,
+                                            wrapQuery(wrappedDisjuncts.get(previous), source, modifier));
+                                }
                             }
                         }
                     }
                     wrappedDisjuncts.set(index, wrapped);
-                } else if (wrappedDisjuncts != null && scoreOrdinaryBranches) {
+                } else if (wrappedDisjuncts != null && scoreOrdinaryBranches
+                        && !containsOwnedScoring(disjunct, ownedScoring)) {
                     wrappedDisjuncts.set(index, wrapQuery(disjunct, source, modifier));
                 }
                 index++;

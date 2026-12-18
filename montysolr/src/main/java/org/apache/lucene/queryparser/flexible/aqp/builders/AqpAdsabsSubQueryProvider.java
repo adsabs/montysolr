@@ -65,7 +65,7 @@ public class AqpAdsabsSubQueryProvider implements
 
     private static final String TOPN_SCORE_APPLIED = AqpChangeRewriteMethodProcessor.TOPN_SCORE_APPLIED;
     private static final String TOPN_SCORE_MODIFIER = AqpChangeRewriteMethodProcessor.TOPN_SCORE_MODIFIER;
-    private static final String TOPN_OWNED_SCORING = "aqp.topn.owned.scoring";
+    private static final String TOPN_OWNED_SCORING = AqpChangeRewriteMethodProcessor.TOPN_OWNED_SCORING;
     public static Map<String, AqpSubqueryParser> parsers = new HashMap<String, AqpSubqueryParser>();
 
     //TODO: make configurable
@@ -138,6 +138,12 @@ public class AqpAdsabsSubQueryProvider implements
         if (fullyOwnedScoring(query, ownedScoring)) {
             return query;
         }
+        if (query instanceof SecondOrderQuery) {
+            Query scored = AqpScoringQueryNodeBuilder.applyClassicScoring(
+                    query, "cite_read_boost", modifier, ownedScoring);
+            ownedScoring.add(scored);
+            return scored;
+        }
         if (query instanceof FunctionScoreQuery) {
             FunctionScoreQuery functionScore = (FunctionScoreQuery) query;
             if (!containsOwnedScoring(query, ownedScoring)) {
@@ -194,22 +200,6 @@ public class AqpAdsabsSubQueryProvider implements
         requestContext.put(TOPN_OWNED_SCORING, created);
         return created;
     }
-    @SuppressWarnings("unchecked")
-    private static Query scoreSecondOrderResultsWhenTopNIsOwned(
-            Query query, Query innerQuery, SolrQueryRequest req) {
-        Object modifier = req.getContext().get(TOPN_SCORE_MODIFIER);
-        Object owned = req.getContext().get(TOPN_OWNED_SCORING);
-        if (modifier == null || !(owned instanceof Set<?> ownedQueries)
-                || !fullyOwnedScoring(innerQuery, (Set<Query>) ownedQueries)) {
-            return query;
-        }
-
-        Query scored = AqpScoringQueryNodeBuilder.wrapQuery(
-                query, "cite_read_boost", Float.parseFloat(modifier.toString()));
-        ((Set<Query>) ownedQueries).add(scored);
-        return scored;
-    }
-
     /**
      * MoreLikeThisQuery normally puts all input in one field and caps analyzed
      * input at 5,000 tokens. Similarity preserves source-field associations,
@@ -1110,10 +1100,8 @@ public class AqpAdsabsSubQueryProvider implements
                 SolrCacheWrapper<CitationCache<Object, Integer>> citationsWrapper = new SolrCacheWrapper.CitationsCache(
                         (CitationCache<Object, Integer>) fp.getReq().getSearcher().getCache("citations-cache"));
 
-                Query citationsQuery = new SecondOrderQuery(innerQuery,
+                return new SecondOrderQuery(innerQuery,
                         new SecondOrderCollectorCitedBy(citationsWrapper), false);
-                return scoreSecondOrderResultsWhenTopNIsOwned(
-                        citationsQuery, innerQuery, fp.getReq());
             }
         });
 
