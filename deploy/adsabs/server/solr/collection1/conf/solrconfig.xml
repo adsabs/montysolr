@@ -736,6 +736,7 @@
        <str name="aqp.humanized.dates">pubdate:date,entdate:entry_date:timestamp</str>
        <str name="aqp.force.fuzzy.phrases">author,first_author,book_author,editor</str>
        <str name="aqp.firstPositionRemapping.author">first_author</str>
+       <str name="aqp.firstPositionRemapping.author_nosyn">first_author_nosyn</str>
     </lst>
   </queryParser>
   
@@ -770,6 +771,7 @@
        <str name="aqp.humanized.dates">pubdate:date,entdate:entry_date:timestamp</str>
        <str name="aqp.force.fuzzy.phrases">author,first_author,book_author,editor</str>
        <str name="aqp.firstPositionRemapping.author">first_author</str>
+       <str name="aqp.firstPositionRemapping.author_nosyn">first_author_nosyn</str>
     </lst>
   </queryParser>
   
@@ -850,6 +852,7 @@
        <str name="aqp.humanized.dates">pubdate:date,entdate:entry_date:timestamp</str>
        <str name="aqp.force.fuzzy.phrases">author,first_author,book_author,editor</str>
        <str name="aqp.firstPositionRemapping.author">first_author</str>
+       <str name="aqp.firstPositionRemapping.author_nosyn">first_author_nosyn</str>
     </lst>
     <arr name="components">
       <str>qtree</str>

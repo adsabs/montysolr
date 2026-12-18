@@ -644,7 +644,9 @@ public class AqpAdsabsSubQueryProvider implements
                             .getOrDefault(queryField, "");
 
                     if (!replacementField.isEmpty()) {
-                        return new FieldMaskingSpanQuery(spanQuery, replacementField);
+                        SpanQuery firstPosition = new SpanPositionRangeQuery(spanQuery,
+                                (start - 1) * positionIncrementGap, end * positionIncrementGap);
+                        return new FieldMaskingSpanQuery(firstPosition, replacementField);
                     }
                 }
 
