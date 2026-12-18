@@ -1481,6 +1481,12 @@ public class TestAdsAllFields extends MontySolrQueryTestCase {
     public void testObjectAndCitationFields() throws Exception {
         indexRepresentativeRecords();
 
+        assertQ(req("q", "recid:100", "fl", "*"),
+                "count(//doc/*[@name='simbid'])=0",
+                "count(//doc/*[@name='simbtype'])=0",
+                "count(//doc/*[@name='nedid'])=0",
+                "count(//doc/*[@name='nedtype'])=0");
+
         /*
          * simbid - simbad_object_ids
          */
