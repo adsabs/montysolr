@@ -68,6 +68,9 @@ On Linux, unpack the release bundle and start it as a non-root user with Java 21
 
 ```bash
 tag=vX.Y.Z  # Replace with the downloaded release tag.
+gh attestation verify "montysolr-$tag.tgz" --repo adsabs/montysolr \
+  --signer-workflow adsabs/montysolr/.github/workflows/standalone-release.yml \
+  --source-ref "refs/tags/$tag"
 sha512sum -c "montysolr-$tag.tgz.sha512"
 tar -xzf "montysolr-$tag.tgz"
 cd "montysolr-$tag"
@@ -81,12 +84,19 @@ dictionaries, not production ADS data or site-specific configuration.
 Configure storage, authentication and
 network access before exposing it beyond localhost. Stop it with `bin/solr stop -p 8983`.
 
-The Standalone release workflow attaches the bundle after release publication.
-The release tag must contain the workflow, and the release must allow uploads
-after publication. For integration testing, run the workflow manually to
-download a bundle for the selected ref as an Actions artifact. To build one
-locally, run `bash deploy/standalone/build.sh montysolr-local` and find the archive
-and checksum in `deploy/build/standalone/`.
+The Standalone release workflow attests both the archive and checksum. It attaches
+them after release publication, so the tag must contain the workflow and the
+release must allow uploads after publication. For integration testing, run the
+workflow manually to download a bundle for the selected ref as an Actions
+artifact. Verify it with the same GitHub CLI command, using that ref instead of
+the release tag, or omitting `--source-ref`.
+
+To build locally, install GnuPG 2.4.4 or later and run
+`bash deploy/standalone/build.sh montysolr-local`. The archive and checksum are in
+`deploy/build/standalone/`. Every build verifies the Apache Solr distribution's
+OpenPGP signature before unpacking it. All packaged Solr and Lucene jars come
+from that signed distribution. When upgrading Solr, review and update
+`deploy/standalone/solr-release-signers.txt` if the release uses a new signing key.
 
 ### Manual overlay installation
 
