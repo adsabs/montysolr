@@ -1,0 +1,92 @@
+name: Standalone release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      bundle: ${{ steps.assemble.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build standalone Solr archive
+        id: assemble
+        env:
+          # This backfill branch is based on the published v96.7.0 tag.
+          RELEASE_TAG: ${{ github.event.release.tag_name || 'v96.7.0' }}
+        run: |
+          bundle="montysolr-${RELEASE_TAG:-$GITHUB_SHA}"
+          bash deploy/standalone/build.sh "$bundle"
+          printf 'bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
+      - name: Smoke-test the unpacked archive
+        env:
+          BUNDLE: ${{ steps.assemble.outputs.bundle }}
+        run: bash deploy/standalone/smoke.sh "deploy/build/standalone/$BUNDLE.tgz"
+      - name: Attest bundle and checksum
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            deploy/build/standalone/${{ steps.assemble.outputs.bundle }}.tgz
+            deploy/build/standalone/${{ steps.assemble.outputs.bundle }}.tgz.sha512
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.assemble.outputs.bundle }}
+          path: |
+            deploy/build/standalone/${{ steps.assemble.outputs.bundle }}.tgz
+            deploy/build/standalone/${{ steps.assemble.outputs.bundle }}.tgz.sha512
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release'
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.bundle.outputs.bundle }}
+      - name: Attach verified bundle to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          BUNDLE: ${{ needs.bundle.outputs.bundle }}
+        run: |
+          assets=$(gh api --paginate "repos/$GH_REPO/releases/$RELEASE_ID/assets" --jq '.[]')
+          missing=()
+          for file in "$BUNDLE.tgz" "$BUNDLE.tgz.sha512"; do
+            local_digest=$(sha256sum "$file")
+            existing=$(jq -r --arg name "$file" 'select(.name == $name) | .digest // "unknown"' <<< "$assets")
+            if [[ -z "$existing" ]]; then
+              missing+=("$file")
+            elif [[ "$existing" != "sha256:${local_digest%% *}" ]]; then
+              printf 'Refusing to replace release asset with different content: %s\n' "$file" >&2
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload -- "$RELEASE_TAG" "${missing[@]}"
+          fi
