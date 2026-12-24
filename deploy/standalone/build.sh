@@ -71,15 +71,14 @@ for jar in "$inputs"/{solr,lucene}-*.jar; do
 done
 [[ -f "$install_dir/modules/scripting/lib/solr-scripting-$solr_version.jar" ]] || fail 'Solr scripting module is missing from the distribution'
 
-solr_home=$install_dir/server/solr
 overlay=deploy/adsabs/server/solr/collection1
-core=$solr_home/collection1
-mkdir -p "$core" "$solr_home/lib"
+core=$install_dir/server/solr/collection1
+mkdir -p "$core"
 cp -a "$overlay/conf" "$core/"
 mv "$core/conf/core.properties" "$core/"
 cp -a "$overlay/xslt" "$core/conf/"
-# These are the extension dependencies not already provided by upstream Solr.
-cp "$inputs/montysolr.jar" "$inputs"/antlr-runtime-*.jar "$inputs"/anyascii-*.jar "$solr_home/lib/"
+# Montysolr accesses package peers in Solr, so these jars must share its classloader.
+cp "$inputs/montysolr.jar" "$inputs"/antlr-runtime-*.jar "$inputs"/anyascii-*.jar "$server_lib/"
 cp LICENSE.txt "$install_dir/MONTYSOLR-LICENSE.txt"
 cp deploy/standalone/antlr3-LICENSE.txt "$install_dir/licenses/antlr3-LICENSE.txt"
 
@@ -90,7 +89,7 @@ cat >> "$install_dir/bin/solr.in.sh" <<'PROFILE'
 # override Java properties with -D options passed to bin/solr start.
 SOLR_JETTY_HOST=${SOLR_JETTY_HOST:-127.0.0.1}
 SOLR_MODULES=scripting${SOLR_MODULES:+,$SOLR_MODULES}
-SOLR_OPTS="-Dmontysolr.coordinate=false -Dmontysolr.warmSearcher=false ${SOLR_OPTS:-}"
+SOLR_OPTS="-Dmontysolr.coordinate=false -Dmontysolr.locktype=native ${SOLR_OPTS:-}"
 PROFILE
 
 tar -I 'gzip -1' -cf "$work/$bundle.tgz" -C "$work" "$bundle"

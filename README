@@ -81,8 +81,8 @@ curl 'http://localhost:8983/solr/collection1/select?q=*:*'
 The bundle listens on loopback by default, uses the upstream Solr launcher, and
 starts with an empty, writable `collection1` core. It includes the repository
 dictionaries, not production ADS data or site-specific configuration.
-Configure storage, authentication and
-network access before exposing it beyond localhost. Stop it with `bin/solr stop -p 8983`.
+Configure storage, authentication and network access before exposing it beyond
+localhost. Stop it with `bin/solr stop -p 8983`.
 
 The Standalone release workflow attests both the archive and checksum. It attaches
 them after release publication, so the tag must contain the workflow and the
@@ -105,11 +105,12 @@ profiles, logging and Jetty configuration, and standalone JMeter assets for site
 that manage their own Solr installation.
 
 Provision a compatible Solr installation separately, then integrate the overlay
-with that installation. Make the extension and required runtime jars staged in
-deploy/build/libs available on Solr's library path, accounting for dependencies
-already supplied by Solr. Review the collection's library paths and the startup
-profile's index, batch, log and port settings for your environment before
-starting Solr with that installation's launcher.
+with that installation. Put the Montysolr extension and its required runtime
+jars from `deploy/build/libs` alongside `solr-core` in the server's
+`WEB-INF/lib`, omitting dependencies already supplied by Solr. Some extensions
+need to share Solr's classloader; a core-specific library directory does not
+suffice. Review the startup profile's index, batch, log and port settings for
+your environment before starting Solr.
 
 Install the overlay's conf/core.properties in the core directory itself
 (collection1/core.properties), not under collection1/conf; leaving it under conf

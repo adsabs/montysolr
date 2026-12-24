@@ -71,5 +71,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
           BUNDLE: ${{ needs.bundle.outputs.bundle }}
-        run: gh release upload -- "$RELEASE_TAG" "$BUNDLE.tgz" "$BUNDLE.tgz.sha512"
+        run: |
+          assets=$(gh api --paginate "repos/$GH_REPO/releases/$RELEASE_ID/assets" --jq '.[]')
+          missing=()
+          for file in "$BUNDLE.tgz" "$BUNDLE.tgz.sha512"; do
+            local_digest=$(sha256sum "$file")
+            existing=$(jq -r --arg name "$file" 'select(.name == $name) | .digest // "unknown"' <<< "$assets")
+            if [[ -z "$existing" ]]; then
+              missing+=("$file")
+            elif [[ "$existing" != "sha256:${local_digest%% *}" ]]; then
+              printf 'Refusing to replace release asset with different content: %s\n' "$file" >&2
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload -- "$RELEASE_TAG" "${missing[@]}"
+          fi
