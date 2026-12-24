@@ -29,22 +29,22 @@ public class AdsConfigHandler extends RequestHandlerBase {
             Object v = args.getVal(i);
             if (v != null) {
                 if (v instanceof NamedList) {
-                    components.put(n, SolrParams.toSolrParams((NamedList) v));
+                    components.put(n, ((NamedList<?>) v).toSolrParams());
                 } else if (v instanceof String) {
                     NamedList nl = new NamedList();
                     nl.add(n, v);
-                    components.put(n, SolrParams.toSolrParams(nl));
+                    components.put(n, nl.toSolrParams());
                 } else if (v instanceof List) {
                     ArrayList<String> vv = (ArrayList<String>) v;
                     NamedList nl = new NamedList();
                     for (int i1 = 0; i1 < vv.size(); i1++) {
                         nl.add(Integer.toString(i1), vv.get(i1));
                     }
-                    components.put(n, SolrParams.toSolrParams(nl));
+                    components.put(n, nl.toSolrParams());
                 }
             }
         }
-        emptyParams = SolrParams.toSolrParams(new NamedList());
+        emptyParams = new NamedList<>().toSolrParams();
     }
 
     public void handleRequestBody(SolrQueryRequest req, SolrQueryResponse rsp)

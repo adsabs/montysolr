@@ -1846,7 +1846,7 @@ public class AqpExtendedDismaxQParser extends QParser {
         public ExtendedDismaxConfiguration(SolrParams localParams,
                                            SolrParams params, SolrQueryRequest req) {
             solrParams = SolrParams.wrapDefaults(localParams, params);
-            minShouldMatch = DisMaxQParser.parseMinShouldMatch(req.getSchema(), solrParams); // req.getSearcher() here causes searcher refcount imbalance
+            minShouldMatch = SolrPluginUtils.parseMinShouldMatch(req.getSchema(), solrParams); // req.getSearcher() here causes searcher refcount imbalance
             final boolean forbidSubQueryByDefault = req.getCore().getSolrConfig().luceneMatchVersion.onOrAfter(
                     Version.fromBits(7, 2, 0));
             userFields = new UserFields(U.parseFieldBoosts(solrParams.getParams(DMP.UF)), forbidSubQueryByDefault);

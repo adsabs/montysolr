@@ -1,5 +1,5 @@
 # Allowed Apache Solr release signing fingerprints (one per line).
 # Cross-check new fingerprints against https://downloads.apache.org/solr/KEYS
 # and the release manager's OpenPGP key published by Apache before adding them.
-# Houston Putman (Solr 9.6.1): https://people.apache.org/keys/committer/houston.asc
-50E3EE1C91C7E0CB4DFB007B369424FC98F3F6EC
+# David Smiley (Solr 9.11.0): https://people.apache.org/keys/committer/dsmiley.asc
+515EA995ED1DD799FA1422E5CA7514D8385D790B

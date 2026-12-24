@@ -8,33 +8,35 @@ repositories {
 	mavenCentral()
 }
 
+val solrVersion = "9.11.0"
+val luceneVersion = "9.12.3"
+
 dependencies {
 	antlr("org.antlr:antlr:3.5.2")
 
 	implementation("org.antlr:antlr-runtime:3.5.2")
-	implementation("org.apache.solr:solr-core:9.6.1")
-	implementation("org.apache.lucene:lucene-core:9.10.0")
-	implementation("org.apache.lucene:lucene-memory:9.10.0")
-	implementation("org.apache.lucene:lucene-queryparser:9.10.0")
-	implementation("org.apache.lucene:lucene-join:9.10.0")
-	implementation("org.apache.lucene:lucene-misc:9.10.0")
-	implementation("org.apache.lucene:lucene-suggest:9.10.0")
-	implementation("org.apache.lucene:lucene-highlighter:9.10.0")
-	implementation("org.apache.commons:commons-lang3:3.14.0")
+	implementation("org.apache.solr:solr-core:$solrVersion")
+	implementation("org.apache.lucene:lucene-core:$luceneVersion")
+	implementation("org.apache.lucene:lucene-memory:$luceneVersion")
+	implementation("org.apache.lucene:lucene-queryparser:$luceneVersion")
+	implementation("org.apache.lucene:lucene-join:$luceneVersion")
+	implementation("org.apache.lucene:lucene-misc:$luceneVersion")
+	implementation("org.apache.lucene:lucene-suggest:$luceneVersion")
+	implementation("org.apache.lucene:lucene-highlighter:$luceneVersion")
 
-	implementation("com.google.guava:guava:33.2.1-jre")
+	// Match the libraries on the standalone Solr server classpath.
+	implementation("org.apache.commons:commons-lang3:3.20.0")
+	implementation("com.google.guava:guava:33.6.0-jre")
+	implementation("org.apache.logging.log4j:log4j-layout-template-json:2.26.1")
 	implementation("com.anyascii:anyascii:0.3.2")
-
-	// Match the Log4j modules supplied by Solr 9.6.1.
-	implementation("org.apache.logging.log4j:log4j-layout-template-json:2.21.0")
 
 	testImplementation("junit:junit:4.13.2")
 	testImplementation("org.antlr:stringtemplate:3.2.1")
-	testImplementation("org.apache.solr:solr-test-framework:9.6.1")
-	testImplementation("org.apache.solr:solr-scripting:9.6.1")
-	testImplementation("org.apache.lucene:lucene-test-framework:9.10.0")
-	testImplementation("org.apache.lucene:lucene-backward-codecs:9.10.0")
-	testImplementation("org.apache.lucene:lucene-codecs:9.10.0")
+	testImplementation("org.apache.solr:solr-test-framework:$solrVersion")
+	testImplementation("org.apache.solr:solr-scripting:$solrVersion")
+	testImplementation("org.apache.lucene:lucene-test-framework:$luceneVersion")
+	testImplementation("org.apache.lucene:lucene-backward-codecs:$luceneVersion")
+	testImplementation("org.apache.lucene:lucene-codecs:$luceneVersion")
 	testImplementation("com.univocity:univocity-parsers:2.9.1")
 	testImplementation("commons-io:commons-io:2.16.1")
 }

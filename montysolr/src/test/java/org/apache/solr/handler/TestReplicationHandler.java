@@ -73,8 +73,6 @@ public class TestReplicationHandler extends MontySolrTestCaseJ4 {
     SolrClient primaryClient, secondaryClient, repeaterClient;
     SolrInstance primary = null, secondary = null, repeater = null;
 
-    static String context = "/solr";
-
     // number of docs to index... decremented for each test case to tell if we accidentally reuse
     // index from previous test method
     static int nDocs = 10;
@@ -754,10 +752,6 @@ public class TestReplicationHandler extends MontySolrTestCaseJ4 {
             fail("timed out waiting for collection1 startAt time to exceed: " + min);
             return min; // compilation neccessity
         }
-    }
-
-    private static String buildUrl(int port) {
-        return buildUrl(port, context);
     }
 
     static class SolrInstance {

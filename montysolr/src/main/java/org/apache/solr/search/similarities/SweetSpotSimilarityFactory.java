@@ -24,7 +24,7 @@ public class SweetSpotSimilarityFactory extends SimilarityFactory implements Sch
 
     @Override
     public Similarity getSimilarity() {
-        SweetSpotSimilarity sim = new SweetSpotSimilarity();
+        SweetSpotSimilarity sim = new SweetSpotSimilarity(true);
 
         int max = this.params.getInt("max");
         int min = this.params.getInt("min");
@@ -34,8 +34,7 @@ public class SweetSpotSimilarityFactory extends SimilarityFactory implements Sch
         log.info("min: " + min);
         log.info("steepness: " + steepness);
 
-        sim.setLengthNormFactors(min, max, steepness, true);
-        sim.setLengthNormFactors(min, max, steepness, true);
+        sim.setLengthNormFactors(min, max, steepness);
         return sim;
     }
 
