@@ -252,7 +252,7 @@ public class TestBitSetStreamComposition extends SolrTestCaseJ4 {
             var response = new SolrQueryResponse();
             response.addResponseHeader(new SimpleOrderedMap<>());
             if (partial) {
-                response.setPartialResults();
+                response.setPartialResults(request);
             }
             response.setHttpCaching(false);
             var handler = request.getCore().getRequestHandler(null);
