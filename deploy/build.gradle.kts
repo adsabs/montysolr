@@ -21,6 +21,14 @@ tasks.register<Copy>("copyDependenciesToLib") {
     from(project.configurations.runtimeClasspath)
 }
 
+// Keep release inputs separate from the deployment staging area, which may contain stale jars.
+tasks.register<Sync>("stageStandaloneRelease") {
+    into(layout.buildDirectory.dir("standalone-inputs"))
+    from(configurations.runtimeClasspath) {
+        include("montysolr.jar", "solr-*.jar", "lucene-*.jar", "antlr-runtime-*.jar", "anyascii-*.jar")
+    }
+}
+
 tasks {
 	build {
 		dependsOn("copyDependenciesToLib")

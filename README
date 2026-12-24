@@ -26,7 +26,8 @@ INSTALLATION
 Versioned source releases are published on the MontySolr repository's Releases page:
 https://github.com/adsabs/montysolr/releases
 
-Each release provides a source archive, not a standalone Solr distribution.
+New releases provide source archives and a `montysolr-<tag>.tgz` standalone Solr
+bundle with a SHA-512 checksum.
 
 Montysolr can be built using the Gradle wrapper included in the repository, and includes
 the production schema used by ADS/SciX in `deploy/adsabs`. You can use the schema and
@@ -63,16 +64,53 @@ On Windows, run `gradlew.bat build` instead of `./gradlew build`.
 DEPLOYMENT
 ==========
 
-deploy/adsabs is the retained ADS configuration overlay, not a standalone Solr
-installation. It supplies the collection configuration and dictionaries, startup
-profiles, logging and Jetty configuration, and standalone JMeter assets.
+On Linux, unpack the release bundle and start it as a non-root user with Java 21:
+
+```bash
+tag=vX.Y.Z  # Replace with the downloaded release tag.
+gh attestation verify "montysolr-$tag.tgz" --repo adsabs/montysolr \
+  --signer-workflow adsabs/montysolr/.github/workflows/standalone-release.yml \
+  --source-ref "refs/tags/$tag"
+sha512sum -c "montysolr-$tag.tgz.sha512"
+tar -xzf "montysolr-$tag.tgz"
+cd "montysolr-$tag"
+bin/solr start
+curl 'http://localhost:8983/solr/collection1/select?q=*:*'
+```
+
+The bundle listens on loopback by default, uses the upstream Solr launcher, and
+starts with an empty, writable `collection1` core. It includes the repository
+dictionaries, not production ADS data or site-specific configuration.
+Configure storage, authentication and network access before exposing it beyond
+localhost. Stop it with `bin/solr stop -p 8983`.
+
+The Standalone release workflow attests both the archive and checksum. It attaches
+them after release publication, so the tag must contain the workflow and the
+release must allow uploads after publication. For integration testing, run the
+workflow manually to download a bundle for the selected ref as an Actions
+artifact. Verify it with the same GitHub CLI command, using that ref instead of
+the release tag, or omitting `--source-ref`.
+
+To build locally, install GnuPG 2.4.4 or later and run
+`bash deploy/standalone/build.sh montysolr-local`. The archive and checksum are in
+`deploy/build/standalone/`. Every build verifies the Apache Solr distribution's
+OpenPGP signature before unpacking it. All packaged Solr and Lucene jars come
+from that signed distribution. When upgrading Solr, review and update
+`deploy/standalone/solr-release-signers.txt` if the release uses a new signing key.
+
+### Manual overlay installation
+
+`deploy/adsabs` supplies the collection configuration and dictionaries, startup
+profiles, logging and Jetty configuration, and standalone JMeter assets for sites
+that manage their own Solr installation.
 
 Provision a compatible Solr installation separately, then integrate the overlay
-with that installation. Make the extension and required runtime jars staged in
-deploy/build/libs available on Solr's library path, accounting for dependencies
-already supplied by Solr. Review the collection's library paths and the startup
-profile's index, batch, log and port settings for your environment before
-starting Solr with that installation's launcher.
+with that installation. Put the Montysolr extension and its required runtime
+jars from `deploy/build/libs` alongside `solr-core` in the server's
+`WEB-INF/lib`, omitting dependencies already supplied by Solr. Some extensions
+need to share Solr's classloader; a core-specific library directory does not
+suffice. Review the startup profile's index, batch, log and port settings for
+your environment before starting Solr.
 
 Install the overlay's conf/core.properties in the core directory itself
 (collection1/core.properties), not under collection1/conf; leaving it under conf
@@ -81,9 +119,9 @@ Solr's scripting module for XSLT support. Provide and enable that module in the
 Solr installation separately: it is a test-only dependency here and is not
 included in the staged runtime jars.
 
-Gradle stages jars only: it does not assemble a complete Solr distribution,
-install the overlay, or start a configured server. The source checkout cannot be
-started as a Solr distribution directly.
+The regular Gradle build stages jars only. Assemble the bundle as described
+above or install the overlay separately; the source checkout is not runnable as
+a Solr distribution.
 
 
 RETIRED TOOLING
@@ -96,5 +134,4 @@ standalone Java grammar and JMeter tools remain supported.
 
 The dormant Ant deployment-test harness was also retired. It was outside the
 Gradle test source sets and contained assembled-deployment and pivot assertions;
-the current Gradle tests are not claimed to replace that coverage. Deployment
-assembly and the removed operational tools have no replacement in this build.
+the current Gradle tests are not claimed to replace that coverage.
