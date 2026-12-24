@@ -6,11 +6,6 @@ plugins {
 
 repositories {
 	mavenCentral()
-
-	// Required for Solr restlet dependency
-	maven {
-		url = uri("https://maven.restlet.talend.com")
-	}
 }
 
 dependencies {
