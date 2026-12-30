@@ -113,6 +113,7 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
                     "DE ZEEUW, TIM=>DE ZEEUW, P TIM",
                     "DE ZEEUW, P TIM=>DE ZEEUW, TIM;DE ZEEUW,",
                     "grant, carolyn s; stern grant, carolyn; stern, carolyn p",
+                    "sanchez, s f; sanchez, s; sánchez castro, s f",
                     "orlitova, ivana; stoklasova, ivana",
                     "orlitova,; stoklasova,");
 
@@ -391,6 +392,31 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
         assertAuthorResults("=\"Foo, Bar\"", "1", "600");
     }
 
+    public void testAuthorSearchKeepsBothInitials() throws Exception {
+        assertU(adoc(F.ID, "9821", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, S. F."));
+        assertU(adoc(F.ID, "9822", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sánchez, Sebastián Francisco",
+                "first_author", "Sánchez, Sebastián Francisco"));
+        assertU(adoc(F.ID, "9823", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, S. Francisco"));
+        assertU(adoc(F.ID, "9824", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, S.", F.AUTHOR, "Asterfield, S. F.",
+                "first_author", "Sanchez, S."));
+        assertU(adoc(F.ID, "9825", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, Sebastián"));
+        assertU(adoc(F.ID, "9826", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, Sebastián Javier"));
+        assertU(adoc(F.ID, "9827", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sanchez, Francisco Sebastián"));
+        assertU(adoc(F.ID, "9828", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Sánchez Castro, S. F."));
+        assertU(commit());
+
+        try {
+            assertAuthorResults("\"Sanchez, S F\"", "4", "9821", "9822", "9823", "9828");
+            assertAuthorResults("\"S. F. Sanchez\"", "4", "9821", "9822", "9823", "9828");
+            assertAuthorResults("=\"Sanchez, S F\"", "1", "9821");
+            assertQ(req("defType", "aqp", "fl", "id", "q", "first_author:\"Sanchez, S F\""),
+                    "//*[@numFound='1']", "//doc/str[@name='id'][.='9822']");
+        } finally {
+            assertU(delQ("id:[9821 TO 9828]"));
+            assertU(commit());
+        }
+    }
+
     public void testGroupedAuthorClausesCombineCompleteNamesAndModifiers() throws Exception {
         assertU(adoc(F.ID, "705", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi, Alberto"));
         assertU(adoc(F.ID, "706", F.BIBCODE, "xxxxxxxxxxxxx", F.AUTHOR, "Accomazzi,"));
@@ -581,8 +607,8 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"Moon, Dae-Sik\"", "10",
                 "400", "401", "402", "403", "404", "405", "406", "407", "408", "409");
-        assertAuthorResults("\"Moon, D. -S.\"", "10",
-                "400", "401", "402", "403", "404", "405", "406", "407", "408", "409");
+        assertAuthorResults("\"Moon, D. -S.\"", "8",
+                "400", "401", "402", "405", "406", "407", "408", "409");
     }
 
     public void testSurnameParticleAndInitials() throws Exception {
@@ -1108,8 +1134,8 @@ public class TestAdsabsTypeAuthorParsing extends MontySolrQueryTestCase {
 
         assertAuthorResults("\"adamšuk, m k\"", "0");
 
-        assertAuthorResults("\"adamguk, m k\"", "7",
-                "61", "62", "63", "64", "65", "66", "67");
+        assertAuthorResults("\"adamguk, m k\"", "4",
+                "64", "65", "66", "67");
     }
 
     public void testOmittingFirstNameRetainsTransliterationOnly() throws Exception {

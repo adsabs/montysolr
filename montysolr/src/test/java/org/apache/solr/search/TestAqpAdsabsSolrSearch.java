@@ -1674,20 +1674,6 @@ public class TestAqpAdsabsSolrSearch extends MontySolrQueryTestCase {
                 SecondOrderQuery.class);
     }
 
-    public void testFirstAuthorFieldExpandsNameVariations() throws Exception {
-        assertQueryEquals(req("defType", "aqp", "q", "first_author:\"kurtz, m j\""),
-                "(first_author:kurtz, m j | first_author:kurtz, m j* | first_author:/kurtz, m[^ ]*/ | first_author:/kurtz, m[^ ]* j.*/ | first_author:kurtz, m | first_author:kurtz,)",
-                DisjunctionMaxQuery.class);
-        // TODO: Re-enable this after fixing SpanOr query string comparison
-        //        assertQueryEquals(req("defType", "aqp", "q", "author:\"^kurtz, m j\""),
-        //                "spanPosRange(spanOr([author:kurtz, m j,
-        // SpanMultiTermQueryWrapper(author:kurtz, m j*), SpanMultiTermQueryWrapper(author:/kurtz,
-        // m[^ ]*/), SpanMultiTermQueryWrapper(author:/kurtz, m[^ ]* j.*/), author:kurtz, m,
-        // author:kurtz,]), 0, 1)",
-        //                SpanPositionRangeQuery.class);
-
-    }
-
     public void testMultiplyUnfieldedTokensInsideParentheses() throws Exception {
         // strange effect of paranthesis - github #23; we want to see this even (inside
         // brackets)

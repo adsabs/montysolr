@@ -66,9 +66,20 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
         if (node.getTag(AqpAdsabsAnalyzerProcessor.ORIGINAL_VALUE) != null) {
             String origValue = (String) node.getTag(AqpAdsabsAnalyzerProcessor.ORIGINAL_VALUE);
 
-            //String normalized = AuthorUtils.normalizeAuthor(origValue);
-            for (String normalized : normalizeAuthorName(origValue)) {
-                NameInfo nameInfo = new NameInfo(normalized);
+            List<String> normalizedNames = normalizeAuthorName(origValue);
+            boolean singleName = normalizedNames.size() == 1 || origValue.indexOf(';') < 0;
+            if (singleName && normalizedNames.size() > 1) {
+                // Natural-order input can also be analyzed as a surname. Do not
+                // let that interpretation relax a parsed pair of initials.
+                for (String normalized : normalizedNames) {
+                    NameInfo nameInfo = new NameInfo(normalized, true);
+                    if (nameInfo.requiresBothInitials) {
+                        return expandNodes(node, nameInfo, new int[1]);
+                    }
+                }
+            }
+            for (String normalized : normalizedNames) {
+                NameInfo nameInfo = new NameInfo(normalized, singleName);
                 int[] level = new int[]{0}; //ugly, ugly
                 node = expandNodes(node, nameInfo, level);
             }
@@ -91,7 +102,13 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
             List<QueryNode> children = node.getChildren();
             boolean changed = false;
             for (int i = 0; i < children.size(); i++) {
-                doExpansion(origNameInfo, children.get(i), collector, level);
+                QueryNode child = children.get(i);
+                if (isShortAuthorVariant(child, origNameInfo)) {
+                    children.remove(i--);
+                    changed = true;
+                    continue;
+                }
+                doExpansion(origNameInfo, child, collector, level);
 
                 // interlacing new values right behind the old values
                 // it looks stupid (and is dangerous, true...) but i do it
@@ -110,6 +127,9 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                 node.set(children);
 
         } else {
+            if (isShortAuthorVariant(node, origNameInfo)) {
+                return new MatchNoDocsQueryNode();
+            }
             // now expand the parent
             doExpansion(origNameInfo, node, collector, level);
         }
@@ -121,6 +141,27 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
         }
 
         return node;
+    }
+
+    private boolean isShortAuthorVariant(QueryNode node, NameInfo original) {
+        return original.requiresBothInitials
+                && node instanceof FieldQueryNode fieldNode
+                && fields.containsKey(fieldNode.getFieldAsString())
+                && !hasTwoGivenNames(fieldNode.getTextAsString());
+    }
+
+    private static boolean hasTwoGivenNames(String name) {
+        int comma = name.indexOf(',');
+        if (comma < 0) {
+            return false;
+        }
+        // The author analyzer normalizes spaces between given names.
+        int firstGivenName = comma + 1;
+        if (firstGivenName < name.length() && name.charAt(firstGivenName) == ' ') {
+            firstGivenName++;
+        }
+        int separator = name.indexOf(' ', firstGivenName);
+        return separator >= 0 && separator + 1 < name.length();
     }
 
     private void doExpansion(NameInfo origNameInfo, QueryNode node, List<QueryNode> parentChildren, int[] level)
@@ -151,7 +192,9 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                         String[] synonyms = getSynonyms(origNameInfo.origName);
                         if (synonyms != null) {
                             for (String syn : synonyms) {
-                                parentChildren.add(new FieldQueryNode(fqn.getField(), syn, fqn.getBegin(), fqn.getEnd()));
+                                if (!origNameInfo.requiresBothInitials || hasTwoGivenNames(syn)) {
+                                    parentChildren.add(new FieldQueryNode(fqn.getField(), syn, fqn.getBegin(), fqn.getEnd()));
+                                }
                             }
                         }
                     } catch (IOException e) {
@@ -214,7 +257,9 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
                         for (int i = 1; i < nameParts.length - 1 && i < origNameInfo.parts.length; i++) {
                             if (nameParts[i].length() == 1 && origNameInfo.parts[i].length() == 1) {
                                 nn.append(" " + nameParts[i] + "[^ ]*");
-                                parentChildren.add(new AqpAdsabsRegexQueryNode(fqn.getField(), nn.toString(), fqn.getBegin(), fqn.getEnd()));
+                                if (!origNameInfo.requiresBothInitials) {
+                                    parentChildren.add(new AqpAdsabsRegexQueryNode(fqn.getField(), nn.toString(), fqn.getBegin(), fqn.getEnd()));
+                                }
                             } else {
                                 nn.append(" " + nameParts[i]);
                             }
@@ -351,8 +396,9 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
         public int noOfParts;
         public String[] parts;
         public boolean containsOnlySurname = false;
+        final boolean requiresBothInitials;
 
-        public NameInfo(String name) {
+        public NameInfo(String name, boolean singleName) {
             // lone surnames get always expanded
             if (name.endsWith(",") || !name.contains(",")) containsOnlySurname = true;
 
@@ -362,6 +408,9 @@ public class AqpAdsabsExpandAuthorSearchProcessor extends AqpQueryNodeProcessorI
             lastPartWasAcronym = parts[parts.length - 1].length() == 1;
 
             noOfParts = parts.length;
+            requiresBothInitials = singleName && !containsOnlySurname && noOfParts == 3
+                    && parts[1].length() == 1 && Character.isLetter(parts[1].charAt(0))
+                    && parts[2].length() == 1 && Character.isLetter(parts[2].charAt(0));
             origName = name;
         }
     }

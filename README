@@ -20,6 +20,11 @@ So what is here:
   - and of course: the whole configuration of the ADS search engine
   
 
+For a single name with two initials, `author:"Sanchez, S F"` and
+`first_author:"Sanchez, S F"` still match expanded names such as
+`Sánchez, Sebastián Francisco`, but no longer fall back to `Sanchez, S`.
+Exact `=author:` searches are unchanged.
+
 INSTALLATION
 =========================
 
